@@ -13,14 +13,44 @@ assert.doesNotMatch(styles, /transition:\s*all\b/);
 assert.match(styles, /--db-radius-control:\s*2px/);
 assert.match(styles, /--db-radius-card:\s*3px/);
 assert.match(styles, /--db-radius-panel:\s*4px/);
+assert.match(styles, /dashboard-card-reorder-handle:focus-visible/);
 let fixture = await readFile('tests/fixtures/dashboard.md', 'utf8');
 fixture = fixture.replace('  images: ["https://example.com/banner.png", "Assets/banner.png"]', '  images: []');
 fixture = fixture.replace('  - name: Legacy', '  - name: Empty\n    color: "#6366f1"\n    type: projects\n  - name: Legacy');
 fixture = fixture.replace(/\r?\n## Legacy\r?\n/, '\n## Empty\n\n## Legacy\n');
+fixture = fixture.replace(/\r?\n## Todo\r?\n/, `
+### Second memo
+id: memo-2
+Second memo line 1
+Second memo line 2
+Second memo line 3
+Second memo line 4
+Second memo line 5
+Second memo line 6
+
+### Third memo
+id: memo-3
+Third memo
+
+### Fourth memo
+id: memo-4
+Fourth memo
+
+### Fifth memo
+id: memo-5
+Fifth memo
+
+## Todo
+`);
 fixture += '\n### Fitness tracker\nid: tracker-1\ntype: tracker\ntrack: fitness\ndays: 7\n';
 const html = `<!doctype html><html><head><meta charset="utf-8"><style>
 :root { --font-interface: system-ui; --font-text: system-ui; --background-primary: #fff; --background-secondary: #f4f4f4; --background-modifier-hover: #e7e7ee; --background-modifier-border: #ddd; --text-normal: #252525; --text-muted: #666; --text-faint: #999; --text-accent: #514acb; --text-on-accent: #fff; --text-error: #c9363e; --interactive-accent: #6366f1; }
 body { margin:0; font:14px system-ui; } * { box-sizing:border-box; } button,input,textarea,select { font:inherit; } [hidden] { display:none!important; } .modal-container {position:fixed;inset:0;z-index:500;display:flex;align-items:center;justify-content:center;} .modal-bg {position:absolute;inset:0;} .modal {position:relative;background:var(--background-primary);border:1px solid #aaa;padding:24px;border-radius:12px;} .modal-close-button {position:absolute;right:10px;top:10px;cursor:pointer;} .modal-content {margin-top:24px;} .setting-item {display:flex;justify-content:space-between;gap:10px;padding:6px;} .setting-item button {margin-left:6px;}
+body { --input-placeholder-color: var(--text-faint); }
+input[type=color] { appearance: none; width: 26px; height: 22px; background: transparent; border: none; padding: 0; }
+input[type=color]::-webkit-color-swatch-wrapper { padding: 2px; }
+input[type=color]::-webkit-color-swatch { width: 22px; height: 22px; align-self: center; border: none; border-radius: 50%; box-shadow: inset 0 0 0 1px #888; }
+input[type=color]:focus::-webkit-color-swatch, input[type=color]::-webkit-color-swatch:hover { box-shadow: inset 0 0 0 1px #888, 0 0 0 1px #555; }
 </style><style>${styles}</style></head><body class="theme-light"><script>${script}</script><script>startDashboard(${JSON.stringify(fixture)}).catch(error => { throw error; });</script></body></html>`;
 const server = createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(html); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -53,6 +83,8 @@ try {
 			const background = getComputedStyle(fields[0]).backgroundColor;
 			for (const field of fields) {
 				if (getComputedStyle(field).borderRadius !== '2px') errors.push(`${mode}/${theme}: field radius mismatch`);
+				const usesHostPlaceholder = getComputedStyle(field, '::placeholder').color === 'rgb(153, 153, 153)';
+				if (usesHostPlaceholder !== (mode === 'light')) errors.push(`${mode}/${theme}: placeholder color mismatch`);
 				field.value = 'Typed value'; field.focus();
 				if (getComputedStyle(field).backgroundColor !== background) errors.push(`${mode}/${theme}: focused background mismatch`);
 				field.blur();
@@ -179,6 +211,99 @@ try {
 		memo: document.querySelector('[data-column="Memo"]').getBoundingClientRect().height,
 	}));
 	assert.ok(emptyMetrics.empty.className.includes('dashboard-section-row--empty') && emptyMetrics.empty.height < 100);
+	assert.equal(emptyMetrics.memo, 200);
+	assert.equal(await page.locator('[data-column="Memo"] .dashboard-card-reorder-handle').count(), 5);
+	assert.equal(await page.locator('[data-column="Todo"] .dashboard-card-reorder-handle').count(), 0);
+	assert.deepEqual(await page.locator('[data-column="Memo"] .dashboard-card-reorder-handle').evaluateAll(handles => handles.map(handle => ({
+		icon: handle.dataset.icon,
+		labelled: Boolean(handle.getAttribute('aria-label')),
+		touchAction: getComputedStyle(handle).touchAction,
+	}))), Array.from({ length: 5 }, () => ({ icon: 'grip-vertical', labelled: true, touchAction: 'none' })));
+	const reorderHandle = page.locator('[data-column="Memo"] .dashboard-card-reorder-handle').first();
+	await reorderHandle.focus();
+	assert.deepEqual(await reorderHandle.evaluate(handle => {
+		const style = getComputedStyle(handle);
+		return { border: style.borderTopWidth, background: style.backgroundColor, shadow: style.boxShadow, outline: style.outlineStyle };
+	}), { border: '0px', background: 'rgba(0, 0, 0, 0)', shadow: 'none', outline: 'none' });
+	assert.equal(await page.locator('[data-card-id="memo-2"] .dashboard-card-body').evaluate(el => getComputedStyle(el).overflowY), 'auto');
+	const desktopMemoEditor = await page.locator('[data-card-id="memo-2"]').evaluate(card => {
+		const body = card.querySelector('.dashboard-card-body');
+		const view = card.querySelector('.dashboard-memo-view');
+		const viewHeight = view.getBoundingClientRect().height;
+		view.click();
+		const textarea = card.querySelector('.dashboard-memo-textarea');
+		const result = {
+			body: body.getBoundingClientRect().height,
+			view: viewHeight,
+			textarea: textarea.getBoundingClientRect().height,
+			maxHeight: getComputedStyle(textarea).maxHeight,
+		};
+		textarea.blur();
+		return result;
+	});
+	assert.ok(Math.abs(desktopMemoEditor.view - desktopMemoEditor.body) < 1);
+	assert.ok(Math.abs(desktopMemoEditor.textarea - desktopMemoEditor.body) < 1);
+	assert.equal(desktopMemoEditor.maxHeight, '100%');
+
+	// Cancelled touch drags stop edge auto-scroll and clear every temporary state.
+	const autoScrollResult = await page.evaluate(async () => {
+		const container = document.querySelector('[data-column="Memo"] .dashboard-section-cards');
+		const handle = document.querySelector('[data-card-id="memo-1"] .dashboard-card-reorder-handle');
+		container.scrollLeft = 0;
+		const handleRect = handle.getBoundingClientRect(), containerRect = container.getBoundingClientRect();
+		const pointerId = 41;
+		handle.dispatchEvent(new PointerEvent('pointerdown', { pointerId, pointerType: 'touch', clientX: handleRect.x + 4, clientY: handleRect.y + 4, bubbles: true }));
+		handle.dispatchEvent(new PointerEvent('pointermove', { pointerId, pointerType: 'touch', clientX: containerRect.right - 2, clientY: containerRect.y + containerRect.height / 2, bubbles: true }));
+		await new Promise(resolve => setTimeout(resolve, 100));
+		const scrolled = container.scrollLeft;
+		handle.dispatchEvent(new PointerEvent('pointercancel', { pointerId, pointerType: 'touch', bubbles: true }));
+		const stoppedAt = container.scrollLeft;
+		await new Promise(resolve => setTimeout(resolve, 80));
+		const result = {
+			scrolled,
+			stopped: container.scrollLeft === stoppedAt,
+			indicator: container.querySelector('.dashboard-card-drop-indicator') !== null,
+			dragging: handle.closest('.dashboard-card').classList.contains('dashboard-card--dragging'),
+		};
+		container.scrollLeft = 0;
+		return result;
+	});
+	assert.ok(autoScrollResult.scrolled > 0);
+	assert.deepEqual({ ...autoScrollResult, scrolled: true }, { scrolled: true, stopped: true, indicator: false, dragging: false });
+
+	// Moving outside the source Memo section never commits a cross-section reorder.
+	const crossSectionResult = await page.evaluate(async () => {
+		const handle = document.querySelector('[data-card-id="memo-1"] .dashboard-card-reorder-handle');
+		const sourceRect = handle.getBoundingClientRect();
+		const todoRect = document.querySelector('[data-column="Todo"] .dashboard-section-cards').getBoundingClientRect();
+		const before = dashboard.app.modifyCount;
+		const order = dashboard.view.sync.getData().columns[0].cards.map(card => card.id).join(',');
+		const pointerId = 42;
+		handle.dispatchEvent(new PointerEvent('pointerdown', { pointerId, pointerType: 'touch', clientX: sourceRect.x + 4, clientY: sourceRect.y + 4, bubbles: true }));
+		handle.dispatchEvent(new PointerEvent('pointermove', { pointerId, pointerType: 'touch', clientX: todoRect.x + 10, clientY: todoRect.y + 10, bubbles: true }));
+		handle.dispatchEvent(new PointerEvent('pointerup', { pointerId, pointerType: 'touch', clientX: todoRect.x + 10, clientY: todoRect.y + 10, bubbles: true }));
+		await new Promise(resolve => setTimeout(resolve, 30));
+		return {
+			writes: dashboard.app.modifyCount - before,
+			orderStable: dashboard.view.sync.getData().columns[0].cards.map(card => card.id).join(',') === order,
+			indicator: Boolean(document.querySelector('.dashboard-card-drop-indicator')),
+		};
+	});
+	assert.deepEqual(crossSectionResult, { writes: 0, orderStable: true, indicator: false });
+
+	// A real mouse pointer reorders Memo cards and persists their Markdown order.
+	const firstHandleBox = await page.locator('[data-card-id="memo-1"] .dashboard-card-reorder-handle').boundingBox();
+	const secondCardBox = await page.locator('[data-card-id="memo-2"]').boundingBox();
+	await page.mouse.move(firstHandleBox.x + firstHandleBox.width / 2, firstHandleBox.y + firstHandleBox.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(secondCardBox.x + secondCardBox.width - 8, secondCardBox.y + secondCardBox.height / 2, { steps: 4 });
+	await page.mouse.up();
+	await page.waitForFunction(() => dashboard.view.sync.getData().columns[0].cards.filter(card => card.type !== 'weather').slice(0, 2).map(card => card.id).join(',') === 'memo-2,memo-1');
+	await page.evaluate(async () => { await dashboard.view.sync.writeQueue; });
+	assert.ok(await page.evaluate(() => {
+		const markdown = dashboard.app.files.find(file => file.path === 'Home.md').text;
+		return markdown.indexOf('id: memo-2') < markdown.indexOf('id: memo-1');
+	}));
 	assert.deepEqual(await page.locator('[data-column="Tracking"] .dashboard-heatmap-item-stat-icon').evaluateAll(icons => icons.map(icon => icon.dataset.icon)), ['chart-no-axes-column-increasing', 'flame', 'circle-check']);
 
 	// Scoped card updates keep the root and unrelated sections mounted.
@@ -333,6 +458,7 @@ try {
 	await page.screenshot({ path: '.test-output/desktop.png', fullPage: true });
 	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 	await page.evaluate(() => { document.body.classList.replace('theme-light', 'theme-dark'); document.body.style.setProperty('--background-primary', '#202020'); document.body.style.setProperty('--background-secondary', '#292929'); document.body.style.setProperty('--text-normal', '#eeeeee'); });
+	assert.equal(await page.locator('[data-column="Memo"]').evaluate(el => el.getBoundingClientRect().height), 200);
 	await page.locator('[data-column="Database"] .dashboard-library-filter-btn').click();
 	const filterPopup = page.locator('.dashboard-library-filter-popup');
 	assert.deepEqual(await filterPopup.evaluate(el => {
@@ -356,11 +482,32 @@ try {
 	const modalContent = page.locator('.modal--dashboard .modal-content');
 	assert.deepEqual(await modalContent.evaluate(el => ({ border: getComputedStyle(el).borderWidth, padding: getComputedStyle(el).padding, background: getComputedStyle(el).backgroundColor })), { border: '0px', padding: '0px', background: 'rgba(0, 0, 0, 0)' });
 	assert.deepEqual(await modalContent.locator('input[type="text"], textarea').evaluateAll(fields => fields.map(field => getComputedStyle(field).borderRadius)), ['2px', '2px', '2px', '2px']);
-	const colorInput = modalContent.locator('.dashboard-banner-color-input');
-	const colorRest = await colorInput.evaluate(el => ({ transform: getComputedStyle(el).transform, shadow: getComputedStyle(el).boxShadow }));
+	const colorInput = modalContent.getByLabel('名言颜色', { exact: true });
+	const colorRest = await colorInput.evaluate(el => {
+		el.style.transition = 'none';
+		const style = getComputedStyle(el);
+		return { width: style.width, height: style.height, radius: style.borderRadius, border: style.borderColor };
+	});
+	assert.equal(colorRest.width, '28px');
+	assert.equal(colorRest.height, colorRest.width);
+	assert.equal(colorRest.radius, '999px');
+	const colorLabel = modalContent.getByText('名言颜色', { exact: true });
+	const colorBorder = () => colorInput.evaluate(el => getComputedStyle(el).borderColor);
+	await colorLabel.hover();
+	assert.equal(await colorBorder(), colorRest.border);
+	await colorLabel.click();
+	assert.equal(await colorBorder(), colorRest.border);
+	assert.equal(await colorInput.evaluate(el => el === document.activeElement || el.labels.length > 0), false);
 	await colorInput.hover();
-	const colorHover = await colorInput.evaluate(el => ({ transform: getComputedStyle(el).transform, shadow: getComputedStyle(el).boxShadow }));
-	assert.equal(colorRest.transform, 'none'); assert.equal(colorHover.transform, 'none'); assert.notEqual(colorHover.shadow, 'none');
+	const colorHover = await colorBorder();
+	assert.notEqual(colorHover, colorRest.border);
+	await colorInput.focus();
+	const colorFocus = await colorBorder();
+	assert.notEqual(colorFocus, colorRest.border);
+	assert.notEqual(colorFocus, colorHover);
+	await colorLabel.hover();
+	assert.equal(await colorBorder(), colorFocus);
+	assert.equal(await colorInput.evaluate(el => getComputedStyle(el).boxShadow), 'none');
 	assert.equal(await modalContent.locator('textarea').first().evaluate(el => getComputedStyle(el).resize), 'vertical');
 	assert.ok(await modalContent.locator('textarea').first().evaluate(el => { el.style.width = '1200px'; return el.getBoundingClientRect().width <= el.closest('.modal-content').getBoundingClientRect().width + 1; }));
 	await page.screenshot({ path: '.test-output/banner-modal-dark.png', fullPage: true });
@@ -430,8 +577,53 @@ try {
 	assert.equal(metrics.sourceText, metrics.regularText);
 	await page.screenshot({ path: '.test-output/plan-sources-desktop.png', fullPage: true });
 	await page.setViewportSize({ width: 390, height: 844 });
+	await page.evaluate(() => new window.core.BannerEditModal(dashboard.app, dashboard.view.sync.getData().banner, () => {}).open());
+	const mobileColorInput = page.locator('.dashboard-banner-color-input');
+	assert.deepEqual(await mobileColorInput.evaluate(el => {
+		const { width, height } = el.getBoundingClientRect();
+		return { width, height };
+	}), { width: 28, height: 28 });
+	await page.locator('.dashboard-banner-color-label').tap();
+	assert.equal(await mobileColorInput.evaluate(el => el === document.activeElement), false);
+	await page.screenshot({ path: '.test-output/banner-modal-mobile.png', fullPage: true });
+	await page.keyboard.press('Escape');
+	assert.equal(await mobileColorInput.count(), 0);
 	metrics = await cardMetrics();
 	for (const source of metrics.sources) assert.deepEqual(source, metrics.regular);
+	assert.ok(Math.abs(await page.locator('[data-column="Memo"]').evaluate(el => el.getBoundingClientRect().height) - 844 * 0.24) < 1);
+	const mobileMemoEditor = await page.locator('[data-card-id="memo-2"]').evaluate(card => {
+		const body = card.querySelector('.dashboard-card-body');
+		const view = card.querySelector('.dashboard-memo-view');
+		const viewHeight = view.getBoundingClientRect().height;
+		view.click();
+		const textarea = card.querySelector('.dashboard-memo-textarea');
+		const result = {
+			body: body.getBoundingClientRect().height,
+			view: viewHeight,
+			textarea: textarea.getBoundingClientRect().height,
+		};
+		textarea.blur();
+		return result;
+	});
+	assert.ok(Math.abs(mobileMemoEditor.view - mobileMemoEditor.body) < 1);
+	assert.ok(Math.abs(mobileMemoEditor.textarea - mobileMemoEditor.body) < 1);
+
+	// Synthetic touch pointer movement uses the same drag handle path on narrow screens.
+	await page.evaluate(() => {
+		const container = document.querySelector('[data-column="Memo"] .dashboard-section-cards');
+		container.scrollLeft = 0;
+		const source = document.querySelector('[data-card-id="memo-1"]');
+		const target = document.querySelector('[data-card-id="memo-2"]');
+		const handle = source.querySelector('.dashboard-card-reorder-handle');
+		const handleRect = handle.getBoundingClientRect(), targetRect = target.getBoundingClientRect(), containerRect = container.getBoundingClientRect();
+		const pointerId = 43;
+		handle.dispatchEvent(new PointerEvent('pointerdown', { pointerId, pointerType: 'touch', clientX: handleRect.x + 4, clientY: handleRect.y + 4, bubbles: true }));
+		handle.dispatchEvent(new PointerEvent('pointermove', { pointerId, pointerType: 'touch', clientX: Math.max(containerRect.left + 4, targetRect.left + 4), clientY: containerRect.y + containerRect.height / 2, bubbles: true }));
+		handle.dispatchEvent(new PointerEvent('pointerup', { pointerId, pointerType: 'touch', clientX: Math.max(containerRect.left + 4, targetRect.left + 4), clientY: containerRect.y + containerRect.height / 2, bubbles: true }));
+	});
+	await page.waitForFunction(() => dashboard.view.sync.getData().columns[0].cards.filter(card => card.type !== 'weather').slice(0, 2).map(card => card.id).join(',') === 'memo-1,memo-2');
+	await page.evaluate(async () => { await dashboard.view.sync.writeQueue; });
+	assert.equal(await page.locator('.dashboard-card-drop-indicator').count(), 0);
 	await page.locator('.dashboard-mobile-action-btn').first().click();
 	await page.locator('.dashboard-mobile-drawer-content .dashboard-file-search input').fill('LearningBase');
 	assert.equal(await page.locator('.dashboard-mobile-drawer-content .dashboard-file-search-result').count(), 1);
@@ -458,5 +650,5 @@ try {
 	assert.equal(await page.evaluate(() => dashboard.app.vault.count()), 0);
 	assert.equal(await page.evaluate(() => Object.keys(window.core.Chart.instances).length), 0);
 	assert.deepEqual(errors, []);
-	console.log('PASS real Chrome: desktop/mobile layout, search, Todo edits/toggle/drag, Chart.js canvas, close cleanup');
+	console.log('PASS real Chrome: desktop/mobile layout, Memo mouse/touch reorder, Todo edits/toggle/drag, Chart.js canvas, close cleanup');
 } finally { await browser?.close(); await new Promise(resolve => server.close(resolve)); }

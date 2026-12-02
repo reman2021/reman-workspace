@@ -468,7 +468,16 @@ export function renderDashboardSection(originalColumn: DashboardColumn, callback
 	const visibleCards = column.cards.filter(card => !card.archived);
 	for (const card of visibleCards) {
 		try {
-			const cardEl = renderCard(card, column.name, sectionType, callbacks, app, data, settings);
+			const cardEl = renderCard(
+				card,
+				column.name,
+				sectionType,
+				callbacks,
+				app,
+				data,
+				settings,
+				sectionType === 'memo' && visibleCards.length > 1,
+			);
 			cardsContainer.appendChild(cardEl);
 		} catch (err) {
 			console.error('[Dashboard] renderCard error:', card.id, card.type, err);
@@ -533,7 +542,180 @@ function renderArchivedTodoList(container: HTMLElement, column: DashboardColumn,
 	}
 }
 
-function renderCard(card: DashboardCard, columnName: string, sectionType: string, callbacks: RenderCallbacks, app: App, data?: DashboardData, settings?: DashboardSettings): HTMLElement {
+function attachMemoCardReorder(
+	handle: HTMLButtonElement,
+	cardEl: HTMLElement,
+	columnName: string,
+	callbacks: RenderCallbacks,
+): void {
+	let activePointerId: number | null = null;
+	let cardsContainer: HTMLElement | null = null;
+	let dropTarget: { cardId: string; position: 'before' | 'after' } | null = null;
+	let lastClientX = 0;
+	let lastClientY = 0;
+	let autoScrollDirection = 0;
+	let autoScrollFrame: number | null = null;
+	const indicator = document.createElement('div');
+	indicator.addClass('dashboard-card-drop-indicator');
+
+	const clearDropTarget = () => {
+		dropTarget = null;
+		indicator.remove();
+	};
+
+	const updateDropTarget = (clientX: number, clientY: number) => {
+		if (!cardsContainer) return;
+		const containerRect = cardsContainer.getBoundingClientRect();
+		if (clientX < containerRect.left || clientX > containerRect.right
+			|| clientY < containerRect.top || clientY > containerRect.bottom) {
+			clearDropTarget();
+			return;
+		}
+
+		const candidates = Array.from(cardsContainer.querySelectorAll<HTMLElement>(':scope > .dashboard-card'))
+			.filter(candidate => candidate !== cardEl);
+		if (candidates.length === 0) {
+			clearDropTarget();
+			return;
+		}
+
+		let target = candidates[candidates.length - 1]!;
+		let position: 'before' | 'after' = 'after';
+		for (const candidate of candidates) {
+			const rect = candidate.getBoundingClientRect();
+			if (clientX < rect.left + rect.width / 2) {
+				target = candidate;
+				position = 'before';
+				break;
+			}
+		}
+
+		const targetCardId = target.dataset.cardId;
+		if (!targetCardId) {
+			clearDropTarget();
+			return;
+		}
+		dropTarget = { cardId: targetCardId, position };
+		indicator.setCssProps({
+			'left': `${position === 'before' ? target.offsetLeft : target.offsetLeft + target.offsetWidth}px`,
+		});
+		cardsContainer.appendChild(indicator);
+	};
+
+	const stopAutoScroll = () => {
+		autoScrollDirection = 0;
+		if (autoScrollFrame !== null) {
+			cancelAnimationFrame(autoScrollFrame);
+			autoScrollFrame = null;
+		}
+	};
+
+	const autoScroll = () => {
+		autoScrollFrame = null;
+		if (activePointerId === null || !cardsContainer || autoScrollDirection === 0) return;
+		const previousScroll = cardsContainer.scrollLeft;
+		cardsContainer.scrollLeft += autoScrollDirection * 10;
+		updateDropTarget(lastClientX, lastClientY);
+		if (cardsContainer.scrollLeft === previousScroll) {
+			autoScrollDirection = 0;
+			return;
+		}
+		autoScrollFrame = requestAnimationFrame(autoScroll);
+	};
+
+	const updateAutoScroll = (clientX: number) => {
+		if (!cardsContainer) return;
+		const rect = cardsContainer.getBoundingClientRect();
+		const edge = Math.min(40, rect.width / 4);
+		const direction = clientX < rect.left + edge ? -1 : clientX > rect.right - edge ? 1 : 0;
+		if (direction === autoScrollDirection) return;
+		stopAutoScroll();
+		autoScrollDirection = direction;
+		if (direction !== 0) autoScrollFrame = requestAnimationFrame(autoScroll);
+	};
+
+	const finish = (commit: boolean) => {
+		if (activePointerId === null) return;
+		const pointerId = activePointerId;
+		const target = dropTarget;
+		activePointerId = null;
+		stopAutoScroll();
+		clearDropTarget();
+		cardEl.removeClass('dashboard-card--dragging');
+		handle.removeClass('dashboard-card-reorder-handle--dragging');
+		try {
+			if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+		} catch {
+			// Pointer capture is best-effort for synthetic and host-translated events.
+		}
+		cardsContainer = null;
+		if (commit && target) callbacks.onCardReorder(columnName, cardEl.dataset.cardId!, target.cardId, target.position);
+	};
+
+	handle.addEventListener('pointerdown', (event) => {
+		if (activePointerId !== null || (event.pointerType === 'mouse' && event.button !== 0)) return;
+		const parent = cardEl.parentElement;
+		if (!(parent instanceof HTMLElement) || !parent.hasClass('dashboard-section-cards')) return;
+		event.preventDefault();
+		event.stopPropagation();
+		cardsContainer = parent;
+		activePointerId = event.pointerId;
+		lastClientX = event.clientX;
+		lastClientY = event.clientY;
+		cardEl.addClass('dashboard-card--dragging');
+		handle.addClass('dashboard-card-reorder-handle--dragging');
+		try {
+			handle.setPointerCapture(event.pointerId);
+		} catch {
+			// Synthetic pointer events may not have an active capture target.
+		}
+	});
+	handle.addEventListener('pointermove', (event) => {
+		if (event.pointerId !== activePointerId) return;
+		event.preventDefault();
+		lastClientX = event.clientX;
+		lastClientY = event.clientY;
+		updateDropTarget(event.clientX, event.clientY);
+		updateAutoScroll(event.clientX);
+	});
+	handle.addEventListener('pointerup', (event) => {
+		if (event.pointerId !== activePointerId) return;
+		event.preventDefault();
+		event.stopPropagation();
+		finish(true);
+	});
+	handle.addEventListener('pointercancel', () => finish(false));
+	handle.addEventListener('lostpointercapture', () => finish(false));
+	handle.addEventListener('touchstart', event => event.stopPropagation(), { passive: true });
+	handle.addEventListener('click', (event) => {
+		event.preventDefault();
+		event.stopPropagation();
+	});
+	handle.addEventListener('keydown', (event) => {
+		if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+		const sibling = event.key === 'ArrowLeft' ? cardEl.previousElementSibling : cardEl.nextElementSibling;
+		if (!(sibling instanceof HTMLElement) || !sibling.hasClass('dashboard-card') || !sibling.dataset.cardId) return;
+		event.preventDefault();
+		event.stopPropagation();
+		callbacks.onCardReorder(
+			columnName,
+			cardEl.dataset.cardId!,
+			sibling.dataset.cardId,
+			event.key === 'ArrowLeft' ? 'before' : 'after',
+		);
+	});
+}
+
+function renderCard(
+	card: DashboardCard,
+	columnName: string,
+	sectionType: string,
+	callbacks: RenderCallbacks,
+	app: App,
+	data?: DashboardData,
+	settings?: DashboardSettings,
+	canReorder = false,
+): HTMLElement {
 	const el = document.createElement('div');
 	el.addClass('dashboard-card', `dashboard-card--${card.type}`);
 	el.dataset.cardId = card.id;
@@ -581,6 +763,19 @@ function renderCard(card: DashboardCard, columnName: string, sectionType: string
 			header.addClass('dashboard-card-header--touched');
 		}
 	}, { passive: true });
+
+	if (canReorder) {
+		const reorderHandle = header.createEl('button', {
+			cls: 'dashboard-card-reorder-handle',
+			attr: {
+				'aria-label': t('renderer.reorderCard'),
+				'title': t('renderer.reorderCard'),
+				'type': 'button',
+			},
+		});
+		setIcon(reorderHandle, 'grip-vertical');
+		attachMemoCardReorder(reorderHandle, el, columnName, callbacks);
+	}
 
 	const titleEl = header.createEl('h4', { text: card.title, cls: 'dashboard-card-title' });
 

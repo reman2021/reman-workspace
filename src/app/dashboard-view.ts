@@ -711,6 +711,8 @@ export class DashboardView extends ItemView {
 			onProjectCoverChange: (card: DashboardCard, imagePath: string) => this.sync.updateProjectCover(card.id, imagePath),
 				onCardTitleEdit: (cardId: string, newTitle: string) => this.sync.updateCard(cardId, { title: newTitle }),
 				onCardWidthChange: (cardId: string, width: number) => void this.sync.updateCardWidth(cardId, width),
+				onCardReorder: (columnName: string, sourceCardId: string, targetCardId: string, position: 'before' | 'after') =>
+					void this.sync.reorderCard(columnName, sourceCardId, targetCardId, position),
 					onCardSizeChange: (cardId: string, size: string) => this.sync.updateCardSize(cardId, size as import('../core/types').CardSize),
 				onCardGridChange: (cardId: string, gridCols: number, gridRows: number) => this.sync.updateCardGrid(cardId, gridCols, gridRows),
 				onCardGridMove: (cardId: string, gridCol: number, gridRow: number) => this.sync.updateCardGridMove(cardId, gridCol, gridRow),

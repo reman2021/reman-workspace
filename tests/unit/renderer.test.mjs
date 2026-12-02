@@ -57,6 +57,24 @@ export async function runRendererTests(context) {
 		assert.ok(!root.querySelector('[data-column="Todo"]').classList.contains('dashboard-section-row--empty'));
 	});
 
+	await test('Memo reorder handles are scoped, labelled and support adjacent keyboard moves', () => {
+		const markdown = fixture.replace(
+			'\n## Todo',
+			'\n### Later idea\nid: memo-2\nLater body\n\n## Todo',
+		);
+		const data = core.parse(markdown);
+		const root = document.body.createDiv({ cls: 'reman-workspace-root' });
+		const edits = [];
+		const callbacks = new Proxy({}, { get: (_, name) => (...args) => edits.push([name, ...args]) });
+		core.renderDashboard(root, data, callbacks, new core.App([]), settings);
+		const memoHandles = [...root.querySelectorAll('[data-column="Memo"] .dashboard-card-reorder-handle')];
+		assert.equal(memoHandles.length, 2);
+		assert.equal(root.querySelectorAll('[data-column="Todo"] .dashboard-card-reorder-handle').length, 0);
+		assert.ok(memoHandles.every(handle => handle.dataset.icon === 'grip-vertical' && handle.getAttribute('aria-label')));
+		memoHandles[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+		assert.deepEqual(edits.find(([name]) => name === 'onCardReorder'), ['onCardReorder', 'Memo', 'memo-1', 'memo-2', 'after']);
+	});
+
 	await test('repeated view open/close releases vault and metadata listeners and intervals', async () => {
 		const app = new core.App([file('Home.md', fixture)]), plugin = { app, manifest: { id: core.PLUGIN_ID }, settings, saveSettings: async () => {} };
 		for (let i = 0; i < 3; i++) {

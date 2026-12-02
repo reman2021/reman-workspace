@@ -250,6 +250,7 @@
 	flex: 1;
 	min-height: 0;
 	overflow: hidden;
+	position: relative;
 }
 
 .dashboard-section-cards > .dashboard-card {
@@ -285,7 +286,7 @@
 }
 
 .dashboard-section-row[data-section-type="memo"] {
-	height: 250px;
+	height: 200px;
 	display: flex;
 	flex-direction: column;
 	flex-shrink: 0;
@@ -321,10 +322,14 @@
 	flex-direction: column;
 }
 
-.dashboard-section-row[data-section-type="memo"] .dashboard-memo-textarea {
+.dashboard-section-row[data-section-type="memo"] :is(.dashboard-memo-textarea, .dashboard-memo-view) {
 	resize: none;
-	flex: 1;
+	flex: 1 1 0;
+	height: 100%;
 	min-height: 0;
+	max-height: 100%;
+	box-sizing: border-box;
+	overflow-y: auto;
 }
 
 .dashboard-section-row[data-section-type="memo"] .dashboard-card-header {
@@ -425,7 +430,7 @@
 	padding: 16px;
 	box-shadow: var(--db-shadow-card);
 	transition: transform var(--db-motion-standard), box-shadow var(--db-motion-standard), background var(--db-motion-standard);
-	cursor: grab;
+	cursor: default;
 	position: relative;
 	backdrop-filter: var(--db-backdrop-blur);
 	-webkit-backdrop-filter: var(--db-backdrop-blur);
@@ -446,8 +451,8 @@
 }
 
 .dashboard-card--dragging {
-	opacity: 0.4;
-	transform: rotate(2deg);
+	opacity: 0.5;
+	transform: none;
 }
 
 .dashboard-section-row--drag-over {
@@ -459,8 +464,71 @@
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
+	gap: 4px;
 	margin-bottom: 10px;
 	flex-shrink: 0;
+}
+
+.reman-workspace-root button.dashboard-card-reorder-handle,
+.reman-workspace-root button.dashboard-card-reorder-handle:hover,
+.reman-workspace-root button.dashboard-card-reorder-handle:focus,
+.reman-workspace-root button.dashboard-card-reorder-handle:focus-visible,
+.reman-workspace-root button.dashboard-card-reorder-handle:active {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: 0 0 auto;
+	width: 24px;
+	height: 24px;
+	min-width: 24px;
+	min-height: 24px;
+	margin-left: -5px;
+	padding: 2px;
+	border: none !important;
+	border-radius: var(--db-radius-control);
+	background: transparent !important;
+	box-shadow: none !important;
+	color: var(--db-text-muted);
+	cursor: grab;
+	touch-action: none;
+	opacity: 0.58;
+	transition: color var(--db-motion-fast), opacity var(--db-motion-fast), outline-color var(--db-motion-fast);
+}
+
+.reman-workspace-root button.dashboard-card-reorder-handle:hover {
+	color: var(--db-text);
+	opacity: 1;
+}
+
+.reman-workspace-root button.dashboard-card-reorder-handle:focus-visible {
+	outline: 2px solid var(--db-border-accent);
+	outline-offset: 1px;
+	opacity: 1;
+}
+
+.reman-workspace-root button.dashboard-card-reorder-handle--dragging,
+.reman-workspace-root button.dashboard-card-reorder-handle--dragging:hover {
+	cursor: grabbing;
+	opacity: 1;
+}
+
+.dashboard-card-reorder-handle svg {
+	width: 15px;
+	height: 15px;
+	stroke-width: 1.8;
+}
+
+.dashboard-card-drop-indicator {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 3px;
+	border-radius: var(--db-radius-round);
+	background: var(--db-accent);
+	box-shadow: 0 0 0 1px var(--db-bg-card);
+	transform: translateX(-50%);
+	pointer-events: none;
+	z-index: 20;
 }
 
 .dashboard-card-title {

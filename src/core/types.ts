@@ -208,6 +208,7 @@ export interface RenderCallbacks {
 	onProjectCoverChange(card: DashboardCard, imagePath: string): void;
 	onCardTitleEdit(cardId: string, newTitle: string): void;
 	onCardWidthChange(cardId: string, width: number): void;
+	onCardReorder(columnName: string, sourceCardId: string, targetCardId: string, position: 'before' | 'after'): void;
 	onCardSizeChange(cardId: string, size: CardSize): void;
 	onCardGridChange(cardId: string, gridCols: number, gridRows: number): void;
 	onCardGridMove(cardId: string, gridCol: number, gridRow: number): void;

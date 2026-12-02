@@ -99,6 +99,7 @@ export const zh = {
 		'renderer.archivedAt': '归档于',
 		'renderer.archivedAtUnknown': '归档日期未知',
 		'renderer.deleteCard': '删除卡片',
+		'renderer.reorderCard': '拖曳排序卡片',
 		'renderer.moveUp': '上移',
 		'renderer.moveDown': '下移',
 		'renderer.deleteTask': '删除任务',

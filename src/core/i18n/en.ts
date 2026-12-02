@@ -100,6 +100,7 @@ export const en = {
 		'renderer.archivedAt': 'Archived',
 		'renderer.archivedAtUnknown': 'Archived date unknown',
 		'renderer.deleteCard': 'Delete card',
+		'renderer.reorderCard': 'Drag to reorder card',
 		'renderer.moveUp': 'Move up',
 		'renderer.moveDown': 'Move down',
 		'renderer.deleteTask': 'Delete task',

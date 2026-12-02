@@ -258,6 +258,37 @@ export class SyncEngine {
 		await this.updateCard(cardId, { archived: false, archivedAt: '' });
 	}
 
+	async reorderCard(
+		columnName: string,
+		sourceCardId: string,
+		targetCardId: string,
+		position: 'before' | 'after',
+	): Promise<void> {
+		if (!this.data || sourceCardId === targetCardId) return;
+		const column = this.data.columns.find(col => col.name === columnName);
+		if (!column || (column.sectionType !== 'memo' && column.name.toLowerCase() !== 'memo')) return;
+
+		const isVisible = (card: DashboardCard): boolean => card.type !== 'weather' && !card.archived;
+		const visibleCards = column.cards.filter(isVisible);
+		const sourceIndex = visibleCards.findIndex(card => card.id === sourceCardId);
+		if (sourceIndex < 0 || !visibleCards.some(card => card.id === targetCardId)) return;
+
+		const reordered = [...visibleCards];
+		const [sourceCard] = reordered.splice(sourceIndex, 1);
+		const targetIndex = reordered.findIndex(card => card.id === targetCardId);
+		if (!sourceCard || targetIndex < 0) return;
+		reordered.splice(targetIndex + (position === 'after' ? 1 : 0), 0, sourceCard);
+		if (reordered.every((card, index) => card.id === visibleCards[index]?.id)) return;
+
+		let visibleIndex = 0;
+		const cards = column.cards.map(card => isVisible(card) ? reordered[visibleIndex++]! : card);
+		this.data = {
+			...this.data,
+			columns: this.data.columns.map(col => col === column ? { ...col, cards } : col),
+		};
+		await this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
+	}
+
 	async addCard(columnName: string, overrides?: Partial<DashboardCard>): Promise<void> {
 		if (!this.data) return;
 		const column = this.data.columns.find(col => col.name === columnName);

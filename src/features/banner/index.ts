@@ -2,7 +2,7 @@ import { App, Modal, setIcon } from 'obsidian';
 import type { BannerData } from '../../core/types';
 import { t } from '../../core/i18n';
 import { initializeDashboardModal } from '../../ui/theme';
-import { createModalField, createModalInputField, createModalTextareaField } from '../../ui/modal-form';
+import { createModalInputField, createModalTextareaField } from '../../ui/modal-form';
 
 export function renderBanner(
 	container: HTMLElement,
@@ -90,11 +90,13 @@ export class BannerEditModal extends Modal {
 			value: this.banner.quoteLibraryPath ?? '',
 		});
 
-		const { field: colorField, controlId: colorInputId } = createModalField(form, t('banner.quoteColor'), 'dashboard-banner-color-row');
+		const colorLabel = t('banner.quoteColor');
+		const colorField = form.createDiv({ cls: 'dashboard-banner-color-row' });
+		colorField.createSpan({ cls: 'dashboard-banner-color-label', text: colorLabel });
 		let quoteColor = this.banner.quoteColor ?? '';
 		const colorInput = colorField.createEl('input', {
 			cls: 'dashboard-banner-color-input',
-			attr: { id: colorInputId, type: 'color', 'aria-label': t('banner.quoteColor') },
+			attr: { type: 'color', 'aria-label': colorLabel },
 		});
 		colorInput.value = /^#[0-9a-f]{6}$/i.test(quoteColor) ? quoteColor : '#ffffff';
 		colorInput.addEventListener('input', () => { quoteColor = colorInput.value; });

@@ -12,7 +12,8 @@
 	margin-top: 16px;
 }
 
-.dashboard-modal-form label {
+.dashboard-modal-form label,
+.dashboard-modal-form .dashboard-banner-color-label {
 	font-size: 0.9em;
 	font-weight: 500;
 	display: block;
@@ -652,7 +653,7 @@
 
 
 	.dashboard-section-row[data-section-type="memo"] {
-		height: 30vh;
+		height: 24vh;
 		flex-shrink: 0;
 	}
 
@@ -660,6 +661,17 @@
 		flex: 0 0 70vw !important;
 		min-width: 70vw !important;
 		max-width: 70vw !important;
+	}
+
+	.reman-workspace-root button.dashboard-card-reorder-handle,
+	.reman-workspace-root button.dashboard-card-reorder-handle:hover,
+	.reman-workspace-root button.dashboard-card-reorder-handle:focus,
+	.reman-workspace-root button.dashboard-card-reorder-handle:focus-visible,
+	.reman-workspace-root button.dashboard-card-reorder-handle:active {
+		width: 28px;
+		height: 28px;
+		min-width: 28px;
+		min-height: 28px;
 	}
 
 

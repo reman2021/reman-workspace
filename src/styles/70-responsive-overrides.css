@@ -383,12 +383,14 @@
 	flex-wrap: wrap;
 }
 
-.dashboard-banner-color-row label {
+.dashboard-banner-color-label {
 	flex-basis: 100%;
 }
 
-.dashboard-banner-color-input {
+.modal.modal--dashboard .dashboard-banner-color-input {
 	appearance: none;
+	box-sizing: border-box;
+	flex: none;
 	width: 28px;
 	height: 28px;
 	padding: 0;
@@ -397,31 +399,28 @@
 	box-shadow: none !important;
 	overflow: hidden;
 	cursor: pointer;
-	transition: border-color var(--db-motion-fast), box-shadow var(--db-motion-fast), opacity var(--db-motion-fast);
+	transition: border-color var(--db-motion-fast);
 }
 
-.dashboard-banner-color-input:hover {
-	border-color: var(--db-accent) !important;
-	box-shadow: var(--db-focus-ring) !important;
+.modal.modal--dashboard .dashboard-banner-color-input:hover {
+	border-color: color-mix(in srgb, var(--db-accent) 58%, var(--db-border-input)) !important;
 }
 
-.dashboard-banner-color-input:focus-visible {
+.modal.modal--dashboard .dashboard-banner-color-input:focus {
 	outline: none;
 	border-color: var(--db-accent) !important;
-	box-shadow: var(--db-focus-ring) !important;
 }
 
-.dashboard-banner-color-input:active {
-	opacity: 0.82;
+.modal.modal--dashboard .dashboard-banner-color-input::-webkit-color-swatch-wrapper {
+	padding: 0;
 }
 
-.dashboard-banner-color-input::-webkit-color-swatch-wrapper {
-	padding: 2px;
-}
-
-.dashboard-banner-color-input::-webkit-color-swatch {
+.modal.modal--dashboard .dashboard-banner-color-input::-webkit-color-swatch {
+	width: 100%;
+	height: 100%;
 	border: none;
-	border-radius: var(--db-radius-round);
+	border-radius: 0;
+	box-shadow: none;
 }
 
 .dashboard-banner-color-reset {
@@ -447,6 +446,10 @@
 .modal.modal--dashboard .modal-content :is(input, textarea)::placeholder {
 	color: var(--db-text-faint, var(--text-faint));
 	opacity: 1;
+}
+
+.theme-light .modal.modal--dashboard .modal-content :is(input, textarea)::placeholder {
+	color: var(--input-placeholder-color, var(--text-faint));
 }
 
 .modal.modal--dashboard .modal-content button:not(.modal-close-button) {
