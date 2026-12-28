@@ -6,7 +6,9 @@
   "type": "module",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "ui:check": "node node_modules/@reman/obsidian-ui/tools/consumer.mjs check",
+    "ui:update": "node node_modules/@reman/obsidian-ui/tools/consumer.mjs update",
+    "build": "npm run ui:check && tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
     "build:styles": "node scripts/styles.mjs",
     "check:styles": "node scripts/styles.mjs --check",
     "check:docs": "node scripts/check-docs.mjs",
@@ -20,6 +22,7 @@
   "license": "MIT",
   "devDependencies": {
     "@eslint/js": "9.30.1",
+    "@reman/obsidian-ui": "file:vendor/reman-obsidian-ui-1.2.2.tgz",
     "@types/node": "^16.11.6",
     "esbuild": "0.25.5",
     "eslint-plugin-obsidianmd": "0.1.9",
