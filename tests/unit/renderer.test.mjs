@@ -2,6 +2,115 @@ import assert from 'node:assert/strict';
 
 export async function runRendererTests(context) {
 	const { test, core, fixture, file, settings } = context;
+	await test('same home and column share an add across renders, unrelated columns and retries still work', async () => {
+		const home = file('Home.md', fixture);
+		const app = new core.App([home]);
+		const view = new core.DashboardView({ app }, { app, manifest: { id: core.PLUGIN_ID }, settings });
+		await view.onOpen();
+		try {
+			const gate = Promise.withResolvers();
+			const process = app.vault.process;
+			app.vault.process = async (...args) => { await gate.promise; return process(...args); };
+			const count = () => core.parse(home.text).columns.find(col => col.name === 'Todo').cards.length;
+			const before = count();
+			const first = view.createCallbacks().onCardAdd('Todo');
+			assert.equal(first, view.createCallbacks().onCardAdd('Todo'));
+			gate.resolve();
+			assert.ok(await first);
+			assert.equal(count(), before + 1);
+			assert.equal(app.modifyCount, 1);
+			const pending = Promise.withResolvers();
+			view.sync.addCard = async name => name === 'Todo' ? pending.promise : false;
+			const todo = view.createCallbacks().onCardAdd('Todo');
+			assert.equal(await view.createCallbacks().onCardAdd('Memo'), false);
+			assert.equal(view.pendingScrollToLastCardOfColumn, null);
+			pending.resolve(false);
+			assert.equal(await todo, false);
+			view.sync.addCard = async () => true;
+			assert.equal(await view.createCallbacks().onCardAdd('Memo'), true);
+		} finally { await view.onClose(); }
+	});
+
+	await test('local card retry preserves neighboring controls and works on partial replacements', () => {
+		const app = new core.App([]);
+		const data = core.parse(fixture);
+		const column = data.columns.find(col => col.name === 'Memo');
+		const sample = column.cards[0];
+		column.cards = [sample, { ...sample, id: 'middle' }, { ...sample, id: 'end' }];
+		const original = core.serialize(data);
+		let broken = true;
+		Object.defineProperty(column.cards[1], 'color', { enumerable: true, get() {
+			if (broken) throw new Error('private text');
+			return sample.color;
+		} });
+		const callbacks = new Proxy({}, { get: () => () => {} });
+		const section = core.renderDashboardSection(column, callbacks, app, data, settings);
+		document.body.appendChild(section);
+		const cards = () => [...section.querySelectorAll('.dashboard-card[data-card-id]')];
+		const [first, failed, last] = cards();
+		assert.equal(failed.dataset.cardId, 'middle');
+		assert.ok(failed.querySelector('[role=alert]'));
+		assert.doesNotMatch(section.textContent, /private text/);
+		broken = false;
+		failed.querySelector('button').click();
+		assert.equal(cards()[0], first);
+		assert.equal(cards()[2], last);
+		assert.equal(section.querySelector('[role=alert]'), null);
+		assert.equal(core.serialize(data), original);
+		const view = new core.DashboardView({ app }, { app, manifest: { id: core.PLUGIN_ID }, settings });
+		view.sync = { homeFile: null };
+		broken = true;
+		assert.equal(view.patchCards(section, column, column, data, cards()[1]), true);
+		assert.ok(cards()[1].querySelector('[role=alert]'));
+		assert.equal(cards()[2], last);
+		core.destroyChartsIn(section);
+	});
+
+	await test('invalid local section lists cannot become letters or partially applied state', () => {
+		const app = new core.App([]);
+		const data = core.parse(fixture);
+		const column = { ...data.columns.find(c => c.name === 'Todo'), name: 'T' };
+		const callbacks = new Proxy({}, { get: () => () => {} });
+		const render = () => core.renderDashboardSection(column, callbacks, app, data, settings);
+		app.saveLocalStorage(core.LEGACY_COLLAPSED_STORAGE_KEY, '["T"]');
+		app.saveLocalStorage(core.LEGACY_SHOW_ARCHIVED_STORAGE_KEY, '["T"]');
+		assert.ok(render().hasClass('dashboard-section-row--collapsed'));
+		assert.ok(render().querySelector('.dashboard-archive-panel'));
+		for (const key of [core.COLLAPSED_STORAGE_KEY, core.SHOW_ARCHIVED_STORAGE_KEY]) {
+			app.saveLocalStorage(key, key === core.COLLAPSED_STORAGE_KEY ? '"Todo"' : '["T", 1]');
+		}
+		assert.ok(!render().hasClass('dashboard-section-row--collapsed'));
+		assert.equal(render().querySelector('.dashboard-archive-panel'), null);
+	});
+
+	await test('section toggles merge the latest preferences and unavailable storage leaves the home usable', async () => {
+		const app = new core.App([file('Home.md', fixture)]);
+		const plugin = Object.assign(new core.DashboardPlugin(), { app, manifest: { id: core.PLUGIN_ID }, settings });
+		const view = new core.DashboardView({ app }, plugin);
+		await view.onOpen();
+		try {
+			const toggle = name => view.containerEl.querySelector('[data-column="' + name + '"] .dashboard-section-toggle').click();
+			const saved = () => JSON.parse(app.loadLocalStorage(core.COLLAPSED_STORAGE_KEY));
+			toggle('Memo');
+			toggle('Todo');
+			assert.deepEqual(saved(), ['Memo', 'Todo']);
+			toggle('Memo');
+			assert.deepEqual(saved(), ['Todo']);
+		} finally { await view.onClose(); }
+		app.loadLocalStorage = app.saveLocalStorage = () => { throw Error('storage unavailable'); };
+		const next = new core.DashboardView({ app }, plugin);
+		await next.onOpen();
+		try {
+			const before = core.Notice.messages.length;
+			next.containerEl.querySelector('[data-column="Memo"] .dashboard-section-toggle').click();
+			assert.equal(core.Notice.messages.length, before + 1);
+			plugin.manageUsage();
+			assert.equal(core.Notice.messages.length, before + 2);
+			assert.equal(document.querySelector('.dashboard-usage-settings'), null);
+			assert.equal(app.modifyCount, 0);
+		} finally { await next.onClose(); }
+	});
+
 	await test('weekly strip shows seven days from Monday and highlights today', () => {
 		const root = document.body.createDiv();
 		core.renderSidebarWeekCalendar(root);
@@ -29,7 +138,7 @@ export async function runRendererTests(context) {
 		core.renderDashboard(root, data, callbacks, app, settings); assert.ok(!root.querySelector('.dashboard-section-row').classList.contains('dashboard-section-row--collapsed'));
 		const taskInput = root.querySelector('.dashboard-task-input'); taskInput.value = 'New task'; taskInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
 		assert.ok(edits.some(([name]) => name === 'onTaskAdd'));
-		core.destroyAllCharts();
+		core.destroyChartsIn(root);
 	});
 
 	await test('legacy Notes sections normalize to unified notes and covers render only for non-empty paths', () => {

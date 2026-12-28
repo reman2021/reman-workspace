@@ -107,11 +107,16 @@ export async function runTodoSourceTests(context) {
 	await test('all Modal surfaces use the native layer; add action precedes pin', () => {
 		const app = new core.App([]), root = document.body.createDiv();
 		core.renderQuickActions(root, [], () => {}, () => {}, () => {}, false, () => {});
-		assert.deepEqual([...root.querySelector('.dashboard-qa-btn-group').children].map(el => el.className), ['dashboard-qa-add-btn', 'dashboard-qa-pin-btn']);
+		const buttons = [...root.querySelector('.dashboard-qa-btn-group').children];
+		assert.equal(buttons.length, 2);
+		assert.ok(buttons[0].matches('button.rm-icon.dashboard-qa-add-btn'));
+		assert.ok(buttons[1].matches('button.rm-icon.dashboard-qa-pin-btn'));
+		assert.ok(buttons.every(button => button.getAttribute('aria-label') && !button.hasAttribute('title')));
 		const modal = new core.TodoSourceConfigModal(app, undefined, () => {}); modal.open();
 		assert.ok(modal.modalEl.matches('.modal.modal--dashboard')); assert.ok(modal.contentEl.matches('.modal-content.dashboard-modal'));
 		assert.equal(modal.containerEl.classList.contains('modal--dashboard'), false);
-		assert.equal(modal.contentEl.querySelector('h2').textContent, '计划卡片配置');
+		assert.equal(modal.titleEl.textContent, '计划卡片配置');
+		assert.equal(modal.contentEl.querySelector('h2'), null);
 		assert.equal(modal.contentEl.querySelector('p'), null);
 		assert.equal(modal.contentEl.querySelectorAll('input[type="text"]')[1].placeholder, '留空读取全文');
 		modal.close();
@@ -133,6 +138,13 @@ export async function runTodoSourceTests(context) {
 			controller.load(); await settle(); assert.ok(root.textContent.includes('Dec day'));
 			now = new RealDate(2027, 0, 1, 0, 0).getTime(); tick(); await settle(); assert.ok(root.textContent.includes('Jan day')); assert.ok(root.textContent.includes('Jan month')); assert.ok(!root.textContent.includes('Dec day'));
 			app.files.at(-2).text = '## 今日待办\n- [ ] Foreground update\n'; window.dispatchEvent(new Event('focus')); await settle(); assert.ok(root.textContent.includes('Foreground update'));
+			const task = root.querySelector('[data-source-kind=daily] .dashboard-source-task');
+			assert.ok(task);
+			window.dispatchEvent(new Event('focus'));
+			document.dispatchEvent(new Event('visibilitychange'));
+			app.vault.trigger('modify', app.files.at(-2));
+			await settle();
+			assert.equal(root.querySelector('[data-source-kind=daily] .dashboard-source-task'), task);
 		} finally { controller.unload(); globalThis.Date = RealDate; window.setInterval = realSetInterval; }
 		assert.equal(app.vault.count(), 0);
 	});

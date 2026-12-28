@@ -12,7 +12,8 @@ window.startDashboard = async (fixture) => {
 	}
 	files.push(new core.TFile(core.resolveSourcePath(core.defaultTodoSources().monthly.pathTemplate), '## Main Tasks\n- [/] [[Learning/中文|学习]]\n- [ ] [课程](../../Learning/Course.md)\n'));
 	const app = new core.App(files); app.saveLocalStorage(core.SIDEBAR_PINNED_STORAGE_KEY, 'true');
-	const plugin = { app, manifest: { id: core.PLUGIN_ID }, settings: { ...core.DEFAULT_SETTINGS, dashboardFile: 'Home', language: 'zh' }, saveSettings: async () => {} };
+	const plugin = Object.assign(new core.DashboardPlugin(), { app, manifest: { id: core.PLUGIN_ID },
+		settings: { ...core.DEFAULT_SETTINGS, dashboardFile: 'Home', language: 'zh' }, saveData: async () => {} });
 	const view = new core.DashboardView({ app }, plugin);
 	window.dashboard = { app, plugin, view };
 	await view.onOpen();

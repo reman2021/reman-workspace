@@ -10,6 +10,25 @@ export async function runSearchTests(context) {
 		assert.equal(core.searchFiles(Array.from({ length: 30 }, (_, i) => file(`Learning/${i}.md`)), 'learning').length, 20);
 	});
 
+	await test('search excludes linked and hidden paths before limiting and can reopen after Escape', () => {
+		const files = [file('A/linked.md'), file('A/.hidden/a.md'), file('A/b.MD'), file('A/c.pdf')];
+		assert.deepEqual(core.searchFiles(files, ' a/ ', 1, new Set(['A/linked.md'])), [files[2]]);
+		const app = new core.App(files);
+		const root = document.body.createDiv();
+		core.renderFileSearch(root, app, path => app.opened.push(path));
+		const query = root.querySelector('input');
+		query.value = 'a/';
+		query.dispatchEvent(new Event('input'));
+		const key = key => query.dispatchEvent(new KeyboardEvent('keydown', { key }));
+		key('Escape'); key('ArrowUp'); key('Enter');
+		assert.deepEqual(app.opened, ['A/c.pdf']);
+		query.dispatchEvent(new Event('input'));
+		app.files.shift();
+		key('Enter');
+		assert.equal(app.opened.length, 1);
+		root.remove();
+	});
+
 	await test('search handles keyboard, IME, mouse, empty state and renamed/deleted files', () => {
 		const app = new core.App([file('Learning/中文.md'), file('Plan/中文.md')]);
 		const parent = document.body.createDiv(); core.renderFileSearch(parent, app, path => app.opened.push(path));

@@ -37,6 +37,9 @@ export class Events {
 	count() { return [...this.listeners.values()].reduce((count, set) => count + set.size, 0); }
 }
 export class TAbstractFile {}
+export class TFolder extends TAbstractFile {
+	constructor(path) { super(); this.path = path; }
+}
 export class TFile extends TAbstractFile {
 	constructor(path, text = '', frontmatter = {}) { super(); this.path = path; this.text = text; this.frontmatter = frontmatter; this.stat = { mtime: Date.now(), ctime: Date.now() }; }
 	get name() { return this.path.split('/').pop(); }
@@ -45,17 +48,23 @@ export class TFile extends TAbstractFile {
 }
 export class App {
 	constructor(files = []) {
-		this.files = files; this.storage = new Map(); this.opened = []; this.backups = new Map(); this.modifyCount = 0;
+		this.folders = new Map(); this.files = files; this.storage = new Map(); this.opened = []; this.backups = new Map(); this.modifyCount = 0;
 		const events = new Events();
 		this.vault = Object.assign(events, {
 			configDir: '.obsidian', getFiles: () => this.files, getMarkdownFiles: () => this.files.filter(file => file.extension === 'md'),
 			getFileByPath: path => this.files.find(file => file.path === path) ?? null,
-			getAbstractFileByPath: path => this.files.find(file => file.path === path) ?? null,
+			getAbstractFileByPath: path => this.files.find(file => file.path === path) ?? this.folders.get(path) ?? null,
 			read: async file => file.text, cachedRead: async file => file.text,
 			modify: async (file, text) => { this.modifyCount++; file.text = text; events.trigger('modify', file); },
-			process: async (file, fn) => { const result = fn(file.text); file.text = result; events.trigger('modify', file); return result; },
+			process: async (file, fn) => { const result = fn(file.text); await this.vault.modify(file, result); return result; },
 			create: async (path, text) => { const file = new TFile(path, text); this.files.push(file); events.trigger('create', file); return file; },
-			createFolder: async () => {}, getResourcePath: file => `app://local/${file.path}`,
+			createFolder: async path => {
+				if (this.vault.getAbstractFileByPath(path)) throw new Error('path occupied');
+				const folder = new TFolder(path);
+				this.folders.set(path, folder);
+				events.trigger('create', folder);
+				return folder;
+			}, getResourcePath: file => `app://local/${file.path}`,
 			adapter: { exists: async path => this.backups.has(path), read: async path => this.backups.get(path), mkdir: async path => this.backups.set(path, ''),
 				write: async (path, text) => this.backups.set(path, text), remove: async path => this.backups.delete(path),
 				list: async () => ({ files: [...this.backups.keys()].filter(path => path.endsWith('.md')), folders: [] }) },
@@ -94,34 +103,86 @@ export class MarkdownRenderer {
  }
 }
 export class ItemView {
-	constructor(leaf) { this.app = leaf.app; this.containerEl = document.body.createDiv(); this.containerEl.createDiv(); this.containerEl.createDiv(); }
+	constructor(leaf) { this.app = leaf.app; this.containerEl = (leaf.doc ?? document).body.createDiv(); this.containerEl.createDiv(); this.containerEl.createDiv(); }
 }
 export class WorkspaceLeaf {}
 export class Notice { constructor(message) { Notice.messages.push(message); } static messages = []; }
 export function setIcon(el, icon) { el.dataset.icon = icon; }
+export function getIconIds() {
+	return ['lucide-book-open', 'lucide-graduation-cap', 'lucide-calendar-days', 'lucide-flag', 'lucide-star', 'lucide-clock',
+		...Array.from({ length: 60 }, (_, i) => 'lucide-test-' + i)];
+}
+export class Menu {
+	addSeparator() { return this; }
+	items = [];
+	addItem(build) {
+		const item = {
+			setTitle(title) { this.title = title; return this; },
+			setChecked(checked) { this.checked = checked; return this; },
+			onClick(action) { this.action = action; return this; },
+		};
+		build(item);
+		this.items.push(item);
+		return this;
+	}
+	onHide(callback) { this.onHidden = callback; return this; }
+	showAtPosition({ x, y }, doc = document) {
+		const el = this.el = doc.body.createDiv({ attr: { role: 'menu' } });
+		el.style.cssText = 'position:fixed;display:grid;z-index:9999';
+		for (const item of this.items) {
+			const button = el.createEl('button', { text: item.title, attr: {
+				role: 'menuitemradio', 'aria-checked': String(item.checked),
+			} });
+			button.onclick = () => { this.hide(); item.action(); };
+		}
+		el.style.left = Math.min(x, doc.defaultView.innerWidth - el.offsetWidth) + 'px';
+		el.style.top = Math.min(y, doc.defaultView.innerHeight - el.offsetHeight) + 'px';
+		this.escape = event => {
+			if (event.key !== 'Escape') return;
+			event.stopPropagation();
+			this.hide();
+		};
+		doc.addEventListener('keydown', this.escape, true);
+	}
+	hide() {
+		if (!this.el) return;
+		this.el.ownerDocument.removeEventListener('keydown', this.escape, true);
+		this.el.remove();
+		this.el = null;
+		this.onHidden?.();
+	}
+}
+// 视图测试没有宿主快捷键栈，弹窗沿用 DOM 键盘事件。
+export class Scope {}
 export class Modal {
 	constructor(app) {
- this.app = app; this.containerEl = document.body.createDiv({ cls: 'modal-container' });
- this.containerEl.createDiv({ cls: 'modal-bg' }); this.modalEl = this.containerEl.createDiv({ cls: 'modal' });
+ this.app = app; this.containerEl = (window.activeDocument ?? document).body.createDiv({ cls: 'modal-container' });
+ this.containerEl.createDiv({ cls: 'modal-bg' }).addEventListener('click', () => this.close());
+ this.modalEl = this.containerEl.createDiv({ cls: 'modal' });
  const close = this.modalEl.createDiv({ cls: 'modal-close-button', text: '×' }); close.addEventListener('click', () => this.close());
+ this.titleEl = this.modalEl.createDiv({ cls: 'modal-header' }).createDiv({ cls: 'modal-title' });
  this.contentEl = this.modalEl.createDiv({ cls: 'modal-content' });
- this.onKeydown = event => { if (event.key === 'Escape') this.close(); };
+ this.onKeydown = event => {
+  const containers = this.containerEl.ownerDocument.querySelectorAll('.modal-container');
+  if (event.key === 'Escape' && containers[containers.length - 1] === this.containerEl) this.close();
+ };
  }
-	open() { this.onOpen?.(); document.addEventListener('keydown', this.onKeydown); }
-	close() { this.onClose?.(); document.removeEventListener('keydown', this.onKeydown); this.containerEl.remove(); }
+	open() { this.onOpen?.(); this.containerEl.ownerDocument.addEventListener('keydown', this.onKeydown); }
+	close() { this.onClose?.(); this.containerEl.ownerDocument.removeEventListener('keydown', this.onKeydown); this.containerEl.remove(); }
 }
 export class Setting {
-	constructor(container) { this.settingEl = container.createDiv({ cls: 'setting-item' }); this.nameEl = this.settingEl.createDiv(); }
+	constructor(container) { this.settingEl = container.createDiv({ cls: 'setting-item' }); this.infoEl = this.settingEl.createDiv({ cls: 'setting-item-info' }); this.nameEl = this.infoEl.createDiv('setting-item-name'); this.controlEl = this.settingEl.createDiv('setting-item-control'); }
+	setHeading() { this.settingEl.classList.add('setting-item-heading'); return this; }
 	setName(name) { this.nameEl.textContent = name; return this; }
-	setDesc() { return this; }
+	setDesc(text) { this.descEl ??= this.infoEl.createDiv('setting-item-description'); this.descEl.textContent = text; return this; }
 	control(tag, callback, type) {
-		const el = this.settingEl.createEl(tag, type ? { type } : {});
-		const control = { inputEl: el, selectEl: el, toggleEl: el,
+		const el = this.controlEl.createEl(tag, type ? { type } : {});
+		const control = { inputEl: el, selectEl: el, toggleEl: el, sliderEl: el,
 			setValue(value) { if (type === 'checkbox') el.checked = value; else el.value = value; return this; },
 			setPlaceholder(value) { el.placeholder = value; return this; },
 			addOptions(options) { for (const [value, text] of Object.entries(options)) el.createEl('option', { text, value }); return this; },
 			setButtonText(text) { el.textContent = text; return this; }, setCta() { return this; }, setIcon(icon) { el.dataset.icon = icon; return this; }, setTooltip(text) { el.title = text; return this; },
-			setLimits() { return this; }, setDynamicTooltip() { return this; },
+			setLimits(min, max, step) { Object.assign(el, { min, max, step }); return this; }, setDynamicTooltip() { return this; },
 			onClick(fn) { el.addEventListener('click', fn); return this; },
 			onChange(fn) { el.addEventListener('change', () => { void fn(type === 'checkbox' ? el.checked : el.value); }); return this; },
 		}; callback(control); return this;
@@ -133,5 +194,6 @@ export class Setting {
 	addExtraButton(fn) { return this.control('button', fn); }
 	addSlider(fn) { return this.control('input', fn, 'range'); }
 }
-export class PluginSettingTab {}
+export const Platform = { isDesktopApp: true };
+export class PluginSettingTab { constructor(app) { this.app = app; } }
 export class Plugin {}
