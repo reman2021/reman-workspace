@@ -13,14 +13,68 @@
 	gap: 8px;
 }
 
-.dashboard-settings-footer {
-	text-align: center;
-	padding: 30px 0 10px;
-	margin-top: 20px;
-	font-size: 0.8em;
-	color: var(--text-faint);
-	opacity: 0.5;
-	letter-spacing: 0.03em;
-	user-select: none;
-	pointer-events: none;
+.reman-workspace-settings .setting-item-control button {
+	white-space: nowrap;
+}
+
+.reman-workspace-settings .setting-item-info {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.reman-workspace-settings .db-setting-text .setting-item-control {
+	min-width: 0;
+	gap: var(--rm-space-xs, 4px);
+}
+
+.reman-workspace-settings .db-setting-text input {
+	min-width: 0;
+	flex: 1;
+}
+
+.reman-workspace-settings .db-setting-text button.rm-icon {
+	flex: none;
+	min-width: var(--input-height, 30px);
+	min-height: var(--input-height, 30px);
+	background: transparent;
+	border: none;
+	box-shadow: none;
+	color: var(--text-muted);
+}
+
+.reman-workspace-settings .db-setting-text button.rm-icon:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.reman-workspace-settings .db-setting-count {
+	margin-inline-start: var(--rm-space-sm, 6px);
+	font-variant-numeric: tabular-nums;
+	color: var(--text-muted);
+}
+
+.reman-workspace-settings .dashboard-field-error {
+	color: var(--text-error);
+	font-size: var(--font-ui-small);
+	margin-bottom: var(--rm-space-sm, 6px);
+}
+
+.reman-workspace-settings :is(button, input, select):focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -2px;
+}
+
+.reman-workspace-settings input[aria-invalid="true"] {
+	outline-color: var(--text-error);
+}
+
+@media (max-width: 640px) {
+	.reman-workspace-settings .db-setting-text {
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	.reman-workspace-settings .db-setting-text .setting-item-control {
+		width: 100%;
+	}
 }

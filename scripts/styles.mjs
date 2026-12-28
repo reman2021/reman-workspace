@@ -1,3 +1,4 @@
+import { scopedStyles, styleSource } from '@reman/obsidian-ui/styles';
 import { watch } from 'node:fs';
 import { readFile as readFileAsync, writeFile as writeFileAsync } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,7 @@ const STYLE_SOURCES = [
 	'20-banner-sidebar.css',
 	'30-sections-cards.css',
 	'40-modal-foundation.css',
+	'45-calendar.css',
 	'50-todo-tracking.css',
 	'60-database.css',
 	'70-responsive-overrides.css',
@@ -26,6 +28,7 @@ async function composeStyles() {
 		const content = await readFileAsync(new URL(name, sourceDir), 'utf8');
 		return content.trimEnd();
 	}));
+	parts.unshift(scopedStyles('reman-workspace-root', 'dashboard-modal').trimEnd());
 	return `${GENERATED_HEADER}${parts.join('\n\n')}\n`;
 }
 
@@ -45,13 +48,17 @@ export async function checkStyles() {
 
 export function watchStyles() {
 	let timer;
-	const watchers = STYLE_SOURCES.map(name => watch(new URL(name, sourceDir), () => {
+	const sources = [styleSource, ...STYLE_SOURCES.map(name => new URL(name, sourceDir))];
+	const watchers = sources.map(source => watch(source, () => {
 		clearTimeout(timer);
 		timer = setTimeout(() => {
 			void buildStyles().then(() => console.log('[styles] rebuilt styles.css')).catch(console.error);
 		}, 50);
 	}));
-	return () => watchers.forEach(watcher => watcher.close());
+	return () => {
+		clearTimeout(timer);
+		watchers.forEach(watcher => watcher.close());
+	};
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));

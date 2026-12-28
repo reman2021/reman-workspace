@@ -1,0 +1,469 @@
+/* 只调整日程月视图的尺寸，编辑表单沿用原生弹窗尺寸。 */
+.modal.modal--dashboard.modal--db-calendar {
+	width: 90vw;
+	max-width: 96vw;
+	height: 86dvh;
+}
+
+.modal--db-calendar .dashboard-modal {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	gap: var(--rm-space-sm);
+	min-height: 0;
+}
+
+.dashboard-modal .db-cal-bar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--rm-space-xs);
+}
+
+.dashboard-modal .db-cal-bar strong {
+	margin-inline-end: auto;
+	font-variant-numeric: tabular-nums;
+}
+
+.dashboard-modal .db-cal-bar button {
+	min-height: 2em;
+	min-width: 2em;
+}
+
+.dashboard-modal .db-cal-bar button:is(.rm-icon, .db-cal-today) {
+	box-shadow: none;
+	border: none;
+	background: transparent;
+}
+
+.dashboard-modal .db-cal-bar button.rm-icon {
+	padding: var(--rm-space-xs);
+	color: var(--rm-text-muted);
+}
+
+.dashboard-modal .db-cal-bar button.rm-icon:hover,
+.dashboard-modal .db-cal-bar button.db-cal-today:hover:not(:disabled) {
+	background: var(--rm-bg-hover);
+	color: var(--rm-text);
+}
+
+.dashboard-modal .db-cal-bar button.rm-icon.mod-cta {
+	margin-inline-start: var(--rm-space-xs);
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.dashboard-modal .db-cal-grid {
+	display: grid;
+	grid-template-columns: repeat(7, minmax(0, 1fr));
+	grid-template-rows: auto;
+	grid-auto-rows: minmax(6.75em, 1fr);
+	flex: 1 0 auto;
+	font-variant-numeric: tabular-nums;
+}
+
+.dashboard-modal .db-cal-weekday {
+	text-align: center;
+	color: var(--rm-text-muted);
+	font-size: 0.9em;
+	padding: var(--rm-space-xs) 0;
+}
+
+.dashboard-modal .db-cal-cell {
+	position: relative;
+	min-width: 0;
+	border-inline-end: 1px solid var(--rm-border);
+	border-bottom: 1px solid var(--rm-border);
+	background: color-mix(in srgb, var(--rm-accent) 8%, var(--rm-bg));
+}
+
+.dashboard-modal .db-cal-cell:nth-child(7n + 1) {
+	border-inline-start: 1px solid var(--rm-border);
+}
+
+.dashboard-modal .db-cal-cell:nth-child(-n + 14) {
+	border-top: 1px solid var(--rm-border);
+}
+
+.dashboard-modal .db-cal-cell.is-weekend {
+	background: var(--rm-bg-card);
+}
+
+.dashboard-modal .db-cal-cell button.db-cal-day {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: flex-start;
+	justify-content: flex-end;
+	padding: var(--rm-space-xs);
+	background: transparent;
+	box-shadow: none;
+	border: none;
+	color: var(--rm-text);
+	font-size: 1em;
+	outline-offset: -2px;
+}
+
+.dashboard-modal .db-cal-grid .db-cal-cell button.db-cal-day:hover {
+	background: transparent;
+	box-shadow: none;
+}
+
+.dashboard-modal .is-adjacent button.db-cal-day {
+	color: color-mix(in srgb, var(--rm-text-muted) 62%, transparent);
+}
+
+.dashboard-modal .db-cal-add-hint {
+	position: absolute;
+	top: var(--rm-space-xs);
+	left: var(--rm-space-xs);
+	display: grid;
+	place-items: center;
+	width: 1.5em;
+	height: 1.5em;
+	color: var(--rm-accent);
+	background: color-mix(in srgb, var(--rm-accent) 12%, var(--rm-bg));
+	border: 1px solid color-mix(in srgb, var(--rm-accent) 28%, transparent);
+	border-radius: var(--rm-radius-control);
+	--icon-size: 1.05em;
+	--icon-stroke: 2;
+	visibility: hidden;
+	pointer-events: none;
+}
+
+.dashboard-modal:not(.db-cal-dragging) .db-cal-cell:hover .db-cal-add-hint,
+.dashboard-modal:not(.db-cal-dragging) .db-cal-day:focus-visible .db-cal-add-hint {
+	visibility: visible;
+}
+
+.dashboard-modal .db-cal-day .db-cal-number {
+	display: grid;
+	place-items: center;
+	width: 1.75em;
+	height: 1.75em;
+	border-radius: var(--rm-radius-round);
+}
+
+.dashboard-modal .is-selected .db-cal-number {
+	box-shadow: inset 0 0 0 1px var(--rm-accent);
+}
+
+.dashboard-modal .db-cal-day[aria-current] .db-cal-number {
+	color: var(--rm-text-inverse);
+	background: var(--rm-accent);
+}
+
+.dashboard-modal .db-cal-items {
+	position: absolute;
+	inset: calc(1.75em + var(--rm-space-xs)) 0 0;
+	padding: var(--rm-space-xs);
+	overflow: clip;
+	pointer-events: none;
+}
+
+.dashboard-modal .db-cal-items > * { pointer-events: auto; }
+.dashboard-modal .db-cal-items > [hidden] { display: none; }
+
+.dashboard-modal button.db-cal-overflow {
+	width: 100%;
+	padding: 0 var(--rm-space-xs);
+	height: 1.6em;
+	font-size: 0.85em;
+	color: var(--rm-text-muted);
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+}
+
+.dashboard-modal button.db-cal-overflow:hover {
+	color: var(--rm-accent);
+	background: var(--rm-bg-hover);
+}
+
+.dashboard-modal .db-cal-agenda .db-cal-event-row {
+	display: flex;
+	align-items: center;
+	gap: var(--rm-space-xs);
+}
+
+.dashboard-modal .db-cal-agenda button.db-cal-event { min-width: 0; }
+.dashboard-modal .db-cal-agenda button.db-cal-event-menu { order: 1; flex: none; }
+.dashboard-modal .db-cal-agenda .db-cal-event-row button.db-cal-status-button,
+.dashboard-modal .db-cal-agenda .db-cal-event-row button.db-cal-status-button:hover:not(:disabled) {
+	position: static;
+	height: var(--db-cal-status-width);
+	flex: none;
+}
+
+.dashboard-modal .db-cal-icon-list .db-cal-separator {
+	grid-column: 1 / -1;
+	border-top: 1px solid var(--rm-border);
+}
+
+.dashboard-modal :is(.db-cal-agenda, .db-cal-items) button.db-cal-event {
+	display: flex;
+	align-items: center;
+	cursor: grab;
+	user-select: none;
+	touch-action: none;
+	justify-content: flex-start;
+	gap: var(--rm-space-xs);
+	width: 100%;
+	height: auto;
+	padding: var(--rm-space-xs) var(--rm-space-sm);
+	color: var(--rm-text);
+	background: var(--rm-bg);
+	border: 1px solid var(--rm-border-card);
+	border-radius: var(--rm-radius-card);
+	box-shadow: var(--rm-shadow-card);
+	font-size: 0.92em;
+	text-align: start;
+}
+
+.dashboard-modal :is(.db-cal-agenda, .db-cal-items) button.db-cal-event:hover {
+	background: var(--rm-bg-card-hover);
+	border-color: var(--rm-accent);
+}
+
+.dashboard-modal .db-cal-event-row {
+	position: relative;
+	--db-cal-status-width: max(24px, 1.8em);
+}
+
+.dashboard-modal .db-cal-event-row + .db-cal-event-row {
+	margin-top: var(--rm-space-xs);
+}
+
+.dashboard-modal .db-cal-items .db-cal-event-row:has(.db-cal-status-button) button.db-cal-event {
+	padding-inline-end: var(--db-cal-status-width);
+}
+
+.dashboard-modal .db-cal-event-row button.db-cal-status-button,
+.dashboard-modal .db-cal-event-row button.db-cal-status-button:hover:not(:disabled) {
+	position: absolute;
+	inset-inline-end: 0;
+	top: 0;
+	display: grid;
+	place-items: center;
+	width: var(--db-cal-status-width);
+	height: 100%;
+	padding: 0;
+	border: none;
+	background: transparent;
+	box-shadow: none;
+	outline-offset: -3px;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.dashboard-modal .db-cal-status-button:is(:hover, :focus-visible, [aria-expanded="true"]) .db-cal-status {
+	box-shadow: 0 0 0 var(--rm-space-xs) var(--rm-bg-hover);
+}
+
+.dashboard-modal .db-cal-name {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.dashboard-modal .db-cal-status {
+	width: 0.58em;
+	height: 0.58em;
+	border-radius: var(--rm-radius-round);
+	background: var(--text-faint, var(--rm-text-muted));
+}
+
+.dashboard-modal .db-cal-status[data-status="active"] {
+	background: var(--color-blue, #3685db);
+}
+
+.dashboard-modal .db-cal-status[data-status="done"] {
+	background: var(--color-green, #36a269);
+}
+
+.dashboard-modal .db-cal-status[data-status="cancelled"] {
+	background: var(--color-red, var(--text-error));
+}
+
+.dashboard-modal :is(.db-cal-icon, .db-cal-grip, .db-cal-icon-toggle span) {
+	display: inline-flex;
+	align-items: center;
+	--icon-size: 1.1em;
+}
+
+.dashboard-modal .db-cal-icon {
+	color: var(--rm-accent);
+	flex: none;
+}
+
+.dashboard-modal .db-cal-grip {
+	touch-action: none;
+	color: var(--rm-text-muted);
+	min-height: 1.8em;
+	padding-inline: var(--rm-space-xs);
+}
+
+.dashboard-modal .db-cal-fields button.db-cal-icon-toggle {
+	display: flex;
+	gap: var(--rm-space-sm);
+	align-items: center;
+	width: 100%;
+	padding-inline: var(--rm-space-sm);
+	min-height: var(--input-height, 2.1em);
+	color: var(--rm-text);
+	overflow: hidden;
+}
+
+.dashboard-modal .db-cal-chevron {
+	margin-inline-start: auto;
+}
+
+.dashboard-modal .db-cal-icon-toggle .db-cal-icon-name {
+	display: block;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.dashboard-modal .db-cal-icon-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(2.45em, 1fr));
+	gap: var(--rm-space-xs);
+	margin-top: var(--rm-space-sm);
+	padding: var(--rm-space-xs);
+	max-height: 12em;
+	overflow: auto;
+}
+
+.dashboard-modal .db-cal-icon-list button {
+	padding: var(--rm-space-xs);
+	min-height: 2.4em;
+}
+
+.dashboard-modal .db-cal-icon-list button.rm-icon {
+	background: transparent;
+	box-shadow: none;
+	border: none;
+	color: var(--rm-text);
+}
+
+.dashboard-modal .db-cal-icon-list button.rm-icon:is(:hover, [aria-pressed="true"]) {
+	color: var(--rm-accent);
+	background: var(--rm-bg-hover);
+}
+
+.dashboard-modal .db-cal-icon-list :is(.db-cal-more, .db-cal-info) {
+	grid-column: 1 / -1;
+}
+
+.dashboard-modal .db-cal-event.is-dragging {
+	opacity: 0.5;
+}
+
+.dashboard-modal .db-cal-cell.is-drop-target {
+	background: var(--rm-bg-hover);
+	outline: 2px solid var(--rm-accent);
+	outline-offset: -2px;
+}
+
+.dashboard-modal .db-cal-drag-preview {
+	position: absolute;
+	z-index: 1;
+	pointer-events: none;
+	padding: var(--rm-space-xs) var(--rm-space-sm);
+	max-width: min(18em, 75%);
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	border-radius: var(--rm-radius-card);
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	box-shadow: var(--rm-shadow-card);
+}
+
+.dashboard-modal .db-cal-time {
+	color: var(--rm-accent);
+	font-variant-numeric: tabular-nums;
+}
+
+.dashboard-modal .db-cal-info {
+	color: var(--rm-text-muted);
+	overflow-wrap: anywhere;
+}
+
+.dashboard-modal .db-cal-fields {
+	display: grid;
+	gap: var(--rm-space-sm);
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 10em), 1fr));
+}
+
+.dashboard-modal .db-cal-fields > div {
+	min-width: 0;
+}
+
+.dashboard-modal .db-cal-error {
+	color: var(--rm-danger);
+}
+
+.dashboard-modal .db-cal-error:empty {
+	display: none;
+}
+
+.dashboard-modal .db-cal-form .mod-warning {
+	margin-inline-end: auto;
+}
+
+@media (max-width: 640px) {
+	.modal.modal--dashboard.modal--db-calendar {
+		width: 92vw;
+		height: 88dvh;
+	}
+
+	.dashboard-modal .db-cal-agenda .db-cal-event-row {
+		--db-cal-status-width: max(32px, 2.4em);
+	}
+
+	.dashboard-modal .db-cal-grid {
+		flex: none;
+		grid-auto-rows: minmax(2.7em, auto);
+	}
+
+	.dashboard-modal .db-cal-cell button.db-cal-day {
+		justify-content: center;
+		align-items: center;
+		padding: 0;
+	}
+
+	.dashboard-modal .has-events .db-cal-day::after {
+		content: "";
+		position: absolute;
+		bottom: 0.12em;
+		width: 0.3em;
+		height: 0.3em;
+		background: var(--rm-accent);
+		border-radius: var(--rm-radius-round);
+	}
+
+	.dashboard-modal .db-cal-agenda .db-cal-bar {
+		margin-block: var(--rm-space-sm);
+	}
+
+	.dashboard-modal .db-cal-agenda .db-cal-name {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
+	.dashboard-modal .db-cal-agenda button.db-cal-event {
+		touch-action: pan-y;
+	}
+
+	.dashboard-modal .db-cal-bar button,
+	.dashboard-modal .db-cal-agenda button.db-cal-event {
+		min-height: 2.5em;
+		min-width: 2.5em;
+	}
+}
