@@ -1,9 +1,20 @@
-import { App, TAbstractFile, TFile } from 'obsidian';
+import { dayKey } from '../../utils/calendar-day';
+import { ensureNoteFolders, movedPath, validNoteLocation } from '../vault-paths';
+import { markdownPath } from '../../utils/markdown-path';
+import { updateReferences, type VaultMove } from './references';
+import { protectHome, isProtectedHome } from '../home-protection';
+import { resolveSourcePath } from '../../features/todo-source/model';
+import { taskEnd, withoutTask } from '../markdown/task-blocks';
+import { remapOrder, shortcutKeys } from '../../core/quick-actions';
+import { parseDocPaths, withDocPaths } from '../../core/project-links';
+import { App, Notice, TAbstractFile, TFile, TFolder, type EventRef } from 'obsidian';
 import type { DashboardSettings, DashboardCard, DashboardData, DashboardUpdate, TaskItem, QuickAction, BannerData, CardType } from '../../core/types';
-import { parse, serialize, generateDefaultMarkdown } from '../markdown';
+import { parse, parseDashboardFile, matchesDashboard, serialize, generateDefaultMarkdown } from '../markdown';
 import { t } from '../../core/i18n';
 import { createDashboardBackup } from './backup-store';
-import { getDateStamp, simpleHash } from './utils';
+import { hasDuplicateCardIds, hasDuplicateSections, sectionNameTaken } from '../../core/sections';
+import { mergeSections } from './merge';
+import { getDateStamp } from './utils';
 
 type DataCallback = (data: DashboardData, update: DashboardUpdate) => void;
 
@@ -13,13 +24,22 @@ export class SyncEngine {
 	private settings: DashboardSettings;
 	private file: TFile | null = null;
 	private data: DashboardData | null = null;
-	private lastWrittenHash = '';
+	private baseline = '';
+	private revision = 0;
+	private readVersion = 0;
+	private committedData: DashboardData | null = null;
+	private blocked?: string;
+	private disposed = false;
+	private releaseHome?: () => void;
 	private debounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private readonly debounceMs = 300;
-	private writeQueue: Promise<void> = Promise.resolve();
+	private writeQueue: Promise<boolean> = Promise.resolve(true);
 	private callbacks: DataCallback[] = [];
-	private eventRef: ReturnType<typeof this.app.vault.on> | null = null;
+	private events: EventRef[] = [];
+	private path?: string;
+	private moves: VaultMove[] = [];
 	private backupDir: string;
+	private backupWarning?: string;
 
 	constructor(app: App, settings: DashboardSettings, backupDir: string) {
 		this.app = app;
@@ -36,42 +56,60 @@ export class SyncEngine {
 	}
 
 	async init(): Promise<void> {
-		await this.findOrCreateFile();
+		this.path = markdownPath(this.settings.dashboardFile);
+		this.releaseHome = protectHome(this.app, () => this.dashboardPath, () => this.blocked === 'sync.missing');
 		this.registerFileWatcher();
-		await this.load('initial');
+		try {
+			await this.findOrCreateFile();
+			await this.load('initial');
+		} catch {
+			if (!this.disposed) this.pause('sync.location');
+		}
 	}
 
 	destroy(): void {
-		if (this.eventRef) {
-			this.app.vault.offref(this.eventRef);
-			this.eventRef = null;
-		}
-		if (this.renameEventRef) {
-			this.app.vault.offref(this.renameEventRef);
-			this.renameEventRef = null;
-		}
-		if (this.debounceTimer) {
-			clearTimeout(this.debounceTimer);
-		}
-		if (this.deferredWriteTimer) {
-			clearTimeout(this.deferredWriteTimer);
-		}
+		this.disposed = true;
+		this.releaseHome?.();
+		this.callbacks = [];
+		this.moves = [];
+		for (const ref of this.events) this.app.vault.offref(ref);
+		this.events = [];
+		if (this.debounceTimer) clearTimeout(this.debounceTimer);
 	}
+
+	get blockedReason(): string | undefined { return this.blocked; }
+
+	get dashboardPath(): string | undefined { return this.file?.path ?? this.path; }
+
+	get homeFile(): TFile | null { return this.file; }
 
 	getData(): DashboardData | null {
 		return this.data;
 	}
 
 	isDashboardFile(file: TAbstractFile | null | undefined): boolean {
-		return Boolean(file && this.file && file.path === this.file.path);
+		return Boolean(file && (file === this.file || file.path === this.path));
 	}
 
 	async refresh(): Promise<void> {
+		if (this.disposed) return;
 		await this.load('external');
 	}
 
-	async toggleTask(cardId: string, taskIndex: number, checked: boolean): Promise<void> {
-		if (!this.data) return;
+	async retry(): Promise<void> {
+		if (this.disposed) return;
+		try {
+			if (this.blocked === 'sync.location' && !this.committedData) {
+				await this.findOrCreateFile();
+				await this.load('initial');
+			} else await this.refresh();
+		} catch {
+			if (!this.disposed) new Notice(t('sync.location'));
+		}
+	}
+
+	async toggleTask(cardId: string, taskIndex: number, checked: boolean): Promise<boolean> {
+		if (!this.data) return false;
 
 		this.data = {
 			...this.data,
@@ -79,23 +117,30 @@ export class SyncEngine {
 				...col,
 				cards: col.cards.map(card => {
 					if (card.id !== cardId) return card;
-					if (taskIndex >= card.tasks.length) return card;
+					if (taskIndex < 0 || taskIndex >= card.tasks.length) return card;
 					const newTasks: TaskItem[] = card.tasks.map((t, i) =>
 						i === taskIndex ? { ...t, checked } : t
 					);
-					if (checked) {
-						const [moved] = newTasks.splice(taskIndex, 1);
-						newTasks.push(moved!);
+					if (checked && !newTasks[taskIndex]?.markdown?.depth) {
+						const count = taskEnd(newTasks, taskIndex) - taskIndex;
+						const completed = newTasks.splice(taskIndex, count);
+						newTasks.push(...completed);
 					}
 					return { ...card, tasks: newTasks };
 				}),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+		return this.writeToDisk(this.columnsUpdateForCards(cardId));
 	}
 
-	async reorderTask(cardId: string, fromIndex: number, toIndex: number): Promise<void> {
-		if (!this.data) return;
+	async reorderTask(cardId: string, fromIndex: number, toIndex: number): Promise<boolean> {
+		if (!this.data) return false;
+		const list = this.data.columns.flatMap(col => col.cards).find(card => card.id === cardId)?.tasks;
+		if (!list?.[fromIndex] || !list[toIndex]) return false;
+		if (list[fromIndex]?.markdown?.depth || list[toIndex]?.markdown?.depth) {
+			new Notice(t('sync.nestedTask'));
+			return false;
+		}
 
 		this.data = {
 			...this.data,
@@ -106,32 +151,41 @@ export class SyncEngine {
 					if (fromIndex < 0 || fromIndex >= card.tasks.length) return card;
 					if (toIndex < 0 || toIndex >= card.tasks.length) return card;
 					const tasks = [...card.tasks];
-					const moved = tasks[fromIndex]!;
-					tasks.splice(fromIndex, 1);
-					tasks.splice(toIndex, 0, moved);
+					const end = taskEnd(tasks, fromIndex);
+					const to = fromIndex < toIndex ? taskEnd(tasks, toIndex) - (end - fromIndex) : toIndex;
+					const moved = tasks.splice(fromIndex, end - fromIndex);
+					tasks.splice(to, 0, ...moved);
 					return { ...card, tasks };
 				}),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+		return this.writeToDisk(this.columnsUpdateForCards(cardId));
 	}
 
-	async moveTaskToCard(srcCardId: string, taskIndex: number, destCardId: string, destIndex: number): Promise<void> {
-		if (!this.data) return;
+	async moveTaskToCard(srcCardId: string, taskIndex: number, destCardId: string, destIndex: number): Promise<boolean> {
+		if (!this.data || srcCardId === destCardId) return false;
+		if (!this.data.columns.some(col => col.cards.some(card => card.id === destCardId && !card.archived))) return false;
 
-		let movedTask: TaskItem | undefined;
+		const cards = this.data.columns.flatMap(col => col.cards);
+		if (cards.find(card => card.id === srcCardId)?.tasks[taskIndex]?.markdown?.depth ||
+			cards.find(card => card.id === destCardId)?.tasks[destIndex]?.markdown?.depth) {
+			new Notice(t('sync.nestedTask'));
+			return false;
+		}
+		let movedTasks: TaskItem[] | undefined;
 
 		const columnsWithout = this.data.columns.map(col => ({
 			...col,
 			cards: col.cards.map(card => {
 				if (card.id !== srcCardId) return card;
 				if (taskIndex < 0 || taskIndex >= card.tasks.length) return card;
-				movedTask = card.tasks[taskIndex];
-				return { ...card, tasks: card.tasks.filter((_, i) => i !== taskIndex) };
+				const tasks = [...card.tasks];
+				movedTasks = tasks.splice(taskIndex, taskEnd(tasks, taskIndex) - taskIndex);
+				return { ...card, tasks };
 			}),
 		}));
 
-		if (!movedTask) return;
+		if (!movedTasks) return false;
 
 		this.data = {
 			...this.data,
@@ -141,16 +195,16 @@ export class SyncEngine {
 					if (card.id !== destCardId) return card;
 					const tasks = [...card.tasks];
 					const clamped = Math.min(destIndex, tasks.length);
-					tasks.splice(clamped, 0, movedTask!);
+					tasks.splice(clamped, 0, ...movedTasks!);
 					return { ...card, tasks };
 				}),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(srcCardId, destCardId));
+		return this.writeToDisk(this.columnsUpdateForCards(srcCardId, destCardId));
 	}
 
-	async editTask(cardId: string, taskIndex: number, newText: string): Promise<void> {
-		if (!this.data || !newText) return;
+	async editTask(cardId: string, taskIndex: number, newText: string): Promise<boolean> {
+		if (!this.data || !newText) return false;
 
 		this.data = {
 			...this.data,
@@ -158,17 +212,37 @@ export class SyncEngine {
 				...col,
 				cards: col.cards.map(card => {
 					if (card.id !== cardId) return card;
-					if (taskIndex >= card.tasks.length) return card;
+					if (taskIndex < 0 || taskIndex >= card.tasks.length) return card;
 					const tasks = card.tasks.map((t, i) => i === taskIndex ? { ...t, text: newText } : t);
 					return { ...card, tasks };
 				}),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+		return this.writeToDisk(this.columnsUpdateForCards(cardId), true);
 	}
 
-	async addTask(cardId: string, text: string): Promise<void> {
-		if (!this.data || !text.trim()) return;
+	async addTask(cardId: string, text: string): Promise<boolean> {
+		return this.addTasks(cardId, [text]);
+	}
+
+	async addTasks(cardId: string, texts: string[]): Promise<boolean> {
+		if (!this.data || !texts.length || texts.some(text => !text.trim())) return false;
+		const tasks = texts.map(text => ({ text: text.trim(), checked: false }));
+		this.data = {
+			...this.data,
+			columns: this.data.columns.map(col => ({
+				...col,
+				cards: col.cards.map(card => {
+					if (card.id !== cardId) return card;
+					return { ...card, tasks: [...card.tasks, ...tasks] };
+				}),
+			})),
+		};
+		return this.writeToDisk(this.columnsUpdateForCards(cardId), true);
+	}
+
+	async deleteTask(cardId: string, taskIndex: number): Promise<boolean> {
+		if (!this.data) return false;
 
 		this.data = {
 			...this.data,
@@ -176,33 +250,16 @@ export class SyncEngine {
 				...col,
 				cards: col.cards.map(card => {
 					if (card.id !== cardId) return card;
-					return { ...card, tasks: [...card.tasks, { text: text.trim(), checked: false }] };
+					if (taskIndex < 0 || taskIndex >= card.tasks.length) return card;
+					return { ...card, tasks: withoutTask(card.tasks, taskIndex) };
 				}),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+		return this.writeToDisk(this.columnsUpdateForCards(cardId), true);
 	}
 
-	async deleteTask(cardId: string, taskIndex: number): Promise<void> {
-		if (!this.data) return;
-
-		this.data = {
-			...this.data,
-			columns: this.data.columns.map(col => ({
-				...col,
-				cards: col.cards.map(card => {
-					if (card.id !== cardId) return card;
-					if (taskIndex >= card.tasks.length) return card;
-					const newTasks = card.tasks.filter((_, i) => i !== taskIndex);
-					return { ...card, tasks: newTasks };
-				}),
-			})),
-		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
-	}
-
-	async updateCard(cardId: string, updates: Partial<Pick<DashboardCard, 'title' | 'body' | 'dueDate' | 'color' | 'coverImage' | 'archived' | 'archivedAt' | 'width' | 'size' | 'gridCols' | 'gridRows' | 'gridCol' | 'gridRow'>>): Promise<void> {
-		if (!this.data) return;
+	async updateCard(cardId: string, updates: Partial<Pick<DashboardCard, 'title' | 'body' | 'dueDate' | 'color' | 'coverImage' | 'archived' | 'archivedAt' | 'width' | 'size' | 'gridCols' | 'gridRows' | 'gridCol' | 'gridRow'>>): Promise<boolean> {
+		if (!this.data) return false;
 
 		this.data = {
 			...this.data,
@@ -213,11 +270,11 @@ export class SyncEngine {
 				),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+		return this.writeToDisk(this.columnsUpdateForCards(cardId), updates.title !== undefined || updates.archived === true);
 	}
 
-	async editTaskReminder(cardId: string, taskIndex: number, reminder: string | undefined): Promise<void> {
-		if (!this.data) return;
+	async editTaskReminder(cardId: string, taskIndex: number, reminder: string | undefined): Promise<boolean> {
+		if (!this.data) return false;
 
 		this.data = {
 			...this.data,
@@ -225,7 +282,7 @@ export class SyncEngine {
 				...col,
 				cards: col.cards.map(card => {
 					if (card.id !== cardId) return card;
-					if (taskIndex >= card.tasks.length) return card;
+					if (taskIndex < 0 || taskIndex >= card.tasks.length) return card;
 					const tasks = card.tasks.map((t, i) =>
 						i === taskIndex ? { ...t, reminder } : t
 					);
@@ -233,11 +290,11 @@ export class SyncEngine {
 				}),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+		return this.writeToDisk(this.columnsUpdateForCards(cardId), true);
 	}
 
-	async deleteCard(cardId: string): Promise<void> {
-		if (!this.data) return;
+	async deleteCard(cardId: string): Promise<boolean> {
+		if (!this.data) return false;
 		const update = this.columnsUpdateForCards(cardId);
 
 		this.data = {
@@ -247,15 +304,15 @@ export class SyncEngine {
 				cards: col.cards.filter(c => c.id !== cardId),
 			})),
 		};
-		await this.writeToDisk(update);
+		return this.writeToDisk(update, true);
 	}
 
-	async archiveCard(cardId: string): Promise<void> {
-		await this.updateCard(cardId, { archived: true, archivedAt: getDateStamp() });
+	async archiveCard(cardId: string): Promise<boolean> {
+		return this.updateCard(cardId, { archived: true, archivedAt: getDateStamp() });
 	}
 
-	async restoreCard(cardId: string): Promise<void> {
-		await this.updateCard(cardId, { archived: false, archivedAt: '' });
+	async restoreCard(cardId: string): Promise<boolean> {
+		return this.updateCard(cardId, { archived: false, archivedAt: '' });
 	}
 
 	async reorderCard(
@@ -263,22 +320,22 @@ export class SyncEngine {
 		sourceCardId: string,
 		targetCardId: string,
 		position: 'before' | 'after',
-	): Promise<void> {
-		if (!this.data || sourceCardId === targetCardId) return;
+	): Promise<boolean> {
+		if (!this.data || sourceCardId === targetCardId) return false;
 		const column = this.data.columns.find(col => col.name === columnName);
-		if (!column || (column.sectionType !== 'memo' && column.name.toLowerCase() !== 'memo')) return;
+		if (!column || (column.sectionType !== 'memo' && column.name.toLowerCase() !== 'memo')) return false;
 
 		const isVisible = (card: DashboardCard): boolean => card.type !== 'weather' && !card.archived;
 		const visibleCards = column.cards.filter(isVisible);
 		const sourceIndex = visibleCards.findIndex(card => card.id === sourceCardId);
-		if (sourceIndex < 0 || !visibleCards.some(card => card.id === targetCardId)) return;
+		if (sourceIndex < 0 || !visibleCards.some(card => card.id === targetCardId)) return false;
 
 		const reordered = [...visibleCards];
 		const [sourceCard] = reordered.splice(sourceIndex, 1);
 		const targetIndex = reordered.findIndex(card => card.id === targetCardId);
-		if (!sourceCard || targetIndex < 0) return;
+		if (!sourceCard || targetIndex < 0) return false;
 		reordered.splice(targetIndex + (position === 'after' ? 1 : 0), 0, sourceCard);
-		if (reordered.every((card, index) => card.id === visibleCards[index]?.id)) return;
+		if (reordered.every((card, index) => card.id === visibleCards[index]?.id)) return false;
 
 		let visibleIndex = 0;
 		const cards = column.cards.map(card => isVisible(card) ? reordered[visibleIndex++]! : card);
@@ -286,18 +343,19 @@ export class SyncEngine {
 			...this.data,
 			columns: this.data.columns.map(col => col === column ? { ...col, cards } : col),
 		};
-		await this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
+		return this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
 	}
 
-	async addCard(columnName: string, overrides?: Partial<DashboardCard>): Promise<void> {
-		if (!this.data) return;
+	async addCard(columnName: string, overrides?: Partial<DashboardCard>): Promise<boolean> {
+		if (!this.data) return false;
 		const column = this.data.columns.find(col => col.name === columnName);
-		const sectionType = column?.sectionType;
+		if (!column) return false;
+		const sectionType = column.sectionType;
 		const cardTitle = overrides?.title ?? this.getDefaultCardTitle(columnName, sectionType);
 		const cardType = overrides?.type ?? this.getDefaultCardType(columnName, sectionType);
 
 		const newCard: DashboardCard = {
-			id: `card-${Date.now().toString(36)}`,
+			id: `card-${crypto.randomUUID()}`,
 			title: cardTitle,
 			type: cardType,
 			column: columnName,
@@ -330,82 +388,88 @@ export class SyncEngine {
 					: col
 			),
 		};
-		await this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
+		return this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
 	}
 
-	async addColumn(name: string, sectionType?: string): Promise<void> {
-		if (!this.data) return;
+	async addColumn(name: string, sectionType?: string): Promise<boolean> {
+		name = name.trim();
+		if (!this.data || !name) return false;
+		if (sectionNameTaken(this.data, name)) return this.rejectDuplicate();
 
 		this.data = {
 			...this.data,
 			columns: [...this.data.columns, { name, color: '#6366f1', sectionType, cards: [] }],
 		};
-		await this.writeToDisk({ scope: 'full', reason: 'structure' });
+		return this.writeToDisk({ scope: 'full', reason: 'structure' }, true);
 	}
 
-	async updateLibraryConfig(columnName: string, config: import('../../core/types').LibraryConfig, notify = true): Promise<void> {
-		if (!this.data) return;
+	async updateLibraryConfig(columnName: string, config: import('../../core/types').LibraryConfig, notify = true): Promise<boolean> {
+		if (!this.data) return false;
 
 		this.data = {
 			...this.data,
 			columns: this.data.columns.map(col =>
-				col.name === columnName ? { ...col, libraryConfig: config } : col
+				col.name === columnName ? { ...col, libraryConfig: structuredClone(config) } : col
 			),
 		};
-		await this.writeToDisk(notify ? { scope: 'columns', columnNames: [columnName] } : null);
+		return this.writeToDisk(notify ? { scope: 'columns', columnNames: [columnName] } : null);
 	}
 
 
-	async renameColumn(oldName: string, newName: string): Promise<void> {
-		if (!this.data || !newName || oldName === newName) return;
+	async renameColumn(oldName: string, newName: string): Promise<boolean> {
+		newName = newName.trim();
+		if (!this.data || !newName || oldName === newName) return false;
+		if (sectionNameTaken(this.data, newName)) return this.rejectDuplicate();
+		if (this.data.columns.filter(col => col.name === oldName).length !== 1) return false;
 
 		this.data = {
 			...this.data,
 			columns: this.data.columns.map(col =>
-				col.name === oldName ? { ...col, name: newName } : col
+				col.name === oldName ? { ...col, name: newName, cards: col.cards.map(card => ({ ...card, column: newName })) } : col
 			),
 		};
-		await this.writeToDisk({ scope: 'full', reason: 'structure' });
+		return this.writeToDisk({ scope: 'full', reason: 'structure' }, true);
 	}
 
-	async updateBanner(updates: Partial<BannerData>): Promise<void> {
-		if (!this.data) return;
+	async updateBanner(updates: Partial<BannerData>): Promise<boolean> {
+		if (!this.data) return false;
 		this.data = {
 			...this.data,
 			banner: { ...this.data.banner, ...updates },
 		};
-		await this.writeToDisk({ scope: 'banner' });
+		return this.writeToDisk({ scope: 'banner' });
 	}
 
-	async addQuickAction(action: QuickAction): Promise<void> {
-		if (!this.data) return;
+	async addQuickAction(action: QuickAction): Promise<boolean> {
+		if (!this.data) return false;
 		this.data = {
 			...this.data,
 			quickActions: [...this.data.quickActions, action],
 		};
-		await this.writeToDisk({ scope: 'quick-actions' });
+		return this.writeToDisk({ scope: 'quick-actions' });
 	}
 
-	async removeQuickAction(index: number): Promise<void> {
-		if (!this.data) return;
+	async removeQuickAction(index: number): Promise<boolean> {
+		if (!this.data?.quickActions[index]) return false;
+		const quickActions = this.data.quickActions.filter((_, i) => i !== index);
 		this.data = {
-			...this.data,
-			quickActions: this.data.quickActions.filter((_, i) => i !== index),
+			...this.data, quickActions,
+			quickActionOrder: remapOrder(this.data.quickActionOrder, this.data.quickActions, quickActions, index),
 		};
-		await this.writeToDisk({ scope: 'quick-actions' });
+		return this.writeToDisk({ scope: 'quick-actions' }, true);
 	}
 
-	async reorderQuickActions(order: string[]): Promise<void> {
-		if (!this.data) return;
+	async reorderQuickActions(order: string[]): Promise<boolean> {
+		if (!this.data) return false;
 		this.data = {
 			...this.data,
 			quickActionOrder: order,
 		};
-		await this.writeToDisk({ scope: 'quick-actions' });
+		return this.writeToDisk({ scope: 'quick-actions' });
 	}
 
-	async removeQuickActionByKey(key: string): Promise<void> {
-		if (!this.data) return;
+	async removeQuickActionByKey(key: string): Promise<boolean> {
+		if (!this.data) return false;
 		if (key.startsWith('p:')) {
 			// Preset: add to hiddenPresets and remove from order
 			const hidden = [...(this.data.hiddenPresets ?? [])];
@@ -416,19 +480,13 @@ export class SyncEngine {
 				quickActionOrder: (this.data.quickActionOrder ?? []).filter(k => k !== key),
 			};
 		} else {
-			// Custom: remove from quickActions[] and order
-			const target = key.slice(2);
-			this.data = {
-				...this.data,
-				quickActions: this.data.quickActions.filter(a => a.target !== target),
-				quickActionOrder: (this.data.quickActionOrder ?? []).filter(k => k !== key),
-			};
+			return this.removeQuickAction(shortcutKeys(this.data.quickActions).indexOf(key));
 		}
-		await this.writeToDisk({ scope: 'quick-actions' });
+		return this.writeToDisk({ scope: 'quick-actions' }, true);
 	}
 
-	async updateMemoCard(cardId: string, updates: { body: string; blockquote: string }): Promise<void> {
-		if (!this.data) return;
+	async updateMemoCard(cardId: string, updates: { body: string; blockquote: string }): Promise<boolean> {
+		if (!this.data) return false;
 
 		this.data = {
 			...this.data,
@@ -439,174 +497,120 @@ export class SyncEngine {
 				),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+		return this.writeToDisk(this.columnsUpdateForCards(cardId), true);
 	}
 
-	async reorderDocPaths(cardId: string, fromIndex: number, toIndex: number): Promise<void> {
-		if (!this.data) return;
+	async reorderDocPaths(cardId: string, fromIndex: number, toIndex: number): Promise<boolean> {
+		const card = this.data?.columns.flatMap(col => col.cards).find(item => item.id === cardId);
+		if (!card) return false;
+		const paths = parseDocPaths(card.body);
+		if (!paths[fromIndex] || !paths[toIndex]) return false;
+		const [moved] = paths.splice(fromIndex, 1);
+		paths.splice(toIndex, 0, moved!);
+		return this.updateProjectDocs(cardId, paths);
+	}
 
+	async moveDocToCard(srcCardId: string, docIndex: number, destCardId: string, destIndex: number): Promise<boolean> {
+		if (!this.data || srcCardId === destCardId) return false;
+		const cards = this.data.columns.flatMap(column => column.cards);
+		const source = cards.find(card => card.id === srcCardId);
+		const target = cards.find(card => card.id === destCardId);
+		if (!source || !target || target.archived) return false;
+		const before = parseDocPaths(source.body);
+		const after = parseDocPaths(target.body);
+		const path = before[docIndex];
+		if (!path || after.includes(path)) return false;
+		before.splice(docIndex, 1);
+		after.splice(Math.max(0, destIndex), 0, path);
 		this.data = {
 			...this.data,
 			columns: this.data.columns.map(col => ({
 				...col,
 				cards: col.cards.map(card => {
-					if (card.id !== cardId) return card;
-					const paths = card.body.split('\n')
-						.map(l => l.trim())
-						.filter(l => l.startsWith('[[') && l.endsWith(']]'))
-						.map(l => l.slice(2, -2));
-					if (fromIndex < 0 || fromIndex >= paths.length) return card;
-					if (toIndex < 0 || toIndex >= paths.length) return card;
-					const moved = paths[fromIndex]!;
-					paths.splice(fromIndex, 1);
-					paths.splice(toIndex, 0, moved);
-					const body = paths.map(p => `[[${p}]]`).join('\n');
-					return { ...card, body };
+					if (card === source) return { ...card, body: withDocPaths(card.body, before) };
+					if (card === target) return { ...card, body: withDocPaths(card.body, after) };
+					return card;
 				}),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+		return this.writeToDisk(this.columnsUpdateForCards(srcCardId, destCardId));
 	}
 
-	async moveDocToCard(srcCardId: string, docIndex: number, destCardId: string, destIndex: number): Promise<void> {
-		if (!this.data) return;
-
-		let movedDocPath: string | undefined;
-
-		const columnsWithout = this.data.columns.map(col => ({
-			...col,
-			cards: col.cards.map(card => {
-				if (card.id !== srcCardId) return card;
-				const paths = card.body.split('\n')
-					.map(l => l.trim())
-					.filter(l => l.startsWith('[[') && l.endsWith(']]'))
-					.map(l => l.slice(2, -2));
-				if (docIndex < 0 || docIndex >= paths.length) return card;
-				movedDocPath = paths[docIndex];
-				const newPaths = paths.filter((_, i) => i !== docIndex);
-				const body = newPaths.map(p => `[[${p}]]`).join('\n');
-				return { ...card, body };
-			}),
-		}));
-
-		if (!movedDocPath) return;
-
-		this.data = {
-			...this.data,
-			columns: columnsWithout.map(col => ({
-				...col,
-				cards: col.cards.map(card => {
-					if (card.id !== destCardId) return card;
-					const paths = card.body.split('\n')
-						.map(l => l.trim())
-						.filter(l => l.startsWith('[[') && l.endsWith(']]'))
-						.map(l => l.slice(2, -2));
-					const clamped = Math.min(destIndex, paths.length);
-					paths.splice(clamped, 0, movedDocPath!);
-					const body = paths.map(p => `[[${p}]]`).join('\n');
-					return { ...card, body };
-				}),
-			})),
-		};
-		await this.writeToDisk(this.columnsUpdateForCards(srcCardId, destCardId));
-	}
-
-	async updateProjectDocs(cardId: string, docPaths: string[]): Promise<void> {
-		if (!this.data) return;
-
-		const body = docPaths.map(p => `[[${p}]]`).join('\n');
-
+	async updateProjectDocs(cardId: string, docPaths: string[]): Promise<boolean> {
+		if (!this.data) return false;
 		this.data = {
 			...this.data,
 			columns: this.data.columns.map(col => ({
 				...col,
 				cards: col.cards.map(card =>
-					card.id === cardId ? { ...card, body } : card
+					card.id === cardId ? { ...card, body: withDocPaths(card.body, docPaths) } : card
 				),
 			})),
 		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+		return this.writeToDisk(this.columnsUpdateForCards(cardId), true);
 	}
 
-	async addDocToCard(cardId: string, filePath: string): Promise<void> {
-		if (!this.data) return;
-
-		this.data = {
-			...this.data,
-			columns: this.data.columns.map(col => ({
-				...col,
-				cards: col.cards.map(card => {
-					if (card.id !== cardId) return card;
-					const paths = card.body.split('\n')
-						.map(l => l.trim())
-						.filter(l => l.startsWith('[[') && l.endsWith(']]'))
-						.map(l => l.slice(2, -2));
-					if (paths.includes(filePath)) return card;
-					paths.push(filePath);
-					const body = paths.map(p => `[[${p}]]`).join('\n');
-					return { ...card, body };
-				}),
-			})),
-		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+	async addDocToCard(cardId: string, filePath: string): Promise<boolean> {
+		const card = this.data?.columns.flatMap(col => col.cards).find(item => item.id === cardId);
+		if (!card) return false;
+		const paths = parseDocPaths(card.body);
+		if (paths.includes(filePath)) return false;
+		return this.updateProjectDocs(cardId, [...paths, filePath]);
 	}
 
-	async addFileLinkToMemo(cardId: string, filePath: string): Promise<void> {
-		if (!this.data) return;
 
-		this.data = {
-			...this.data,
-			columns: this.data.columns.map(col => ({
-				...col,
-				cards: col.cards.map(card => {
-					if (card.id !== cardId) return card;
-					const link = `[[${filePath}]]`;
-					if (card.body.includes(link)) return card;
-					const body = card.body ? `${card.body}\n${link}` : link;
-					return { ...card, body };
-				}),
-			})),
-		};
-		await this.writeToDisk(this.columnsUpdateForCards(cardId));
+	async updateMemoColor(cardId: string, color: string): Promise<boolean> {
+		return this.updateCard(cardId, { color });
 	}
 
-	async updateMemoColor(cardId: string, color: string): Promise<void> {
-		await this.updateCard(cardId, { color });
+	async updateCardWidth(cardId: string, width: number): Promise<boolean> {
+		return this.updateCard(cardId, { width });
 	}
 
-	async updateCardWidth(cardId: string, width: number): Promise<void> {
-		await this.updateCard(cardId, { width });
+	async updateCardSize(cardId: string, size: import('../../core/types').CardSize): Promise<boolean> {
+		return this.updateCard(cardId, { size });
 	}
 
-	async updateCardSize(cardId: string, size: import('../../core/types').CardSize): Promise<void> {
-		await this.updateCard(cardId, { size });
+	async updateCardGrid(cardId: string, gridCols: number, gridRows: number): Promise<boolean> {
+		return this.updateCard(cardId, { gridCols, gridRows });
 	}
 
-	async updateCardGrid(cardId: string, gridCols: number, gridRows: number): Promise<void> {
-		await this.updateCard(cardId, { gridCols, gridRows });
+	async updateCardGridMove(cardId: string, gridCol: number, gridRow: number): Promise<boolean> {
+		return this.updateCard(cardId, { gridCol, gridRow });
 	}
 
-	async updateCardGridMove(cardId: string, gridCol: number, gridRow: number): Promise<void> {
-		await this.updateCard(cardId, { gridCol, gridRow });
+	async updateProjectCover(cardId: string, coverImage: string): Promise<boolean> {
+		return this.updateCard(cardId, { coverImage });
 	}
 
-	async updateProjectCover(cardId: string, coverImage: string): Promise<void> {
-		await this.updateCard(cardId, { coverImage });
-	}
-
-	async replaceData(newData: DashboardData): Promise<void> {
+	async replaceData(newData: DashboardData): Promise<boolean> {
 		this.data = newData;
-		await this.writeToDisk({ scope: 'full', reason: 'structure' });
+		return this.writeToDisk({ scope: 'full', reason: 'structure' });
 	}
 
-	async updateTodoSources(columnName: string, config: import('../../core/types').TodoSourceConfig): Promise<void> {
-		if (!this.data) return;
+	async updateTodoSources(columnName: string, config: import('../../core/types').TodoSourceConfig): Promise<boolean> {
+		if (!this.data) return false;
+		for (const option of [config.monthly, config.daily]) {
+			if (!option.enabled) continue;
+			try {
+				if (!isProtectedHome(this.app, resolveSourcePath(option.pathTemplate))) continue;
+				new Notice(t('source.home'));
+			} catch {
+				new Notice(t('source.invalidPath'));
+			}
+			return false;
+		}
 		this.data = { ...this.data, columns: this.data.columns.map(column => column.name === columnName ? { ...column, todoSources: config } : column) };
-		await this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
+		return this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
 	}
 
-	async addHeatmapItem(columnName: string, item: import('../../core/types').HeatmapItem): Promise<void> {
-		if (!this.data) return;
+	async addHeatmapItem(columnName: string, item: import('../../core/types').HeatmapItem): Promise<boolean> {
+		if (!this.data) return false;
+		const entries = this.data.columns.find(col => col.name === columnName)?.heatmapItems ?? [];
+		if (!item.id || entries.some(entry => entry.id === item.id)) {
+			new Notice(t('sync.heatmapIdentity'));
+			return false;
+		}
 
 		this.data = {
 			...this.data,
@@ -616,11 +620,16 @@ export class SyncEngine {
 					: col
 			),
 		};
-		await this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
+		return this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
 	}
 
-	async updateHeatmapItem(columnName: string, itemId: string, updates: Partial<import('../../core/types').HeatmapItem>): Promise<void> {
-		if (!this.data) return;
+	async updateHeatmapItem(columnName: string, itemId: string, updates: Partial<import('../../core/types').HeatmapItem>): Promise<boolean> {
+		if (!this.data) return false;
+		const entries = this.data.columns.find(col => col.name === columnName)?.heatmapItems ?? [];
+		if (entries.filter(entry => entry.id === itemId).length !== 1 || (updates.id !== undefined && updates.id !== itemId)) {
+			new Notice(t('sync.heatmapIdentity'));
+			return false;
+		}
 
 		this.data = {
 			...this.data,
@@ -635,11 +644,16 @@ export class SyncEngine {
 					: col
 			),
 		};
-		await this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
+		return this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
 	}
 
-	async deleteHeatmapItem(columnName: string, itemId: string): Promise<void> {
-		if (!this.data) return;
+	async deleteHeatmapItem(columnName: string, itemId: string): Promise<boolean> {
+		if (!this.data) return false;
+		const entries = this.data.columns.find(col => col.name === columnName)?.heatmapItems ?? [];
+		if (entries.filter(entry => entry.id === itemId).length !== 1) {
+			new Notice(t('sync.heatmapIdentity'));
+			return false;
+		}
 
 		this.data = {
 			...this.data,
@@ -649,11 +663,11 @@ export class SyncEngine {
 					: col
 			),
 		};
-		await this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
+		return this.writeToDisk({ scope: 'columns', columnNames: [columnName] }, true);
 	}
 
-	async toggleHeatmapLayout(columnName: string): Promise<void> {
-		if (!this.data) return;
+	async toggleHeatmapLayout(columnName: string): Promise<boolean> {
+		if (!this.data) return false;
 
 		this.data = {
 			...this.data,
@@ -663,15 +677,14 @@ export class SyncEngine {
 					: col
 			),
 		};
-		await this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
+		return this.writeToDisk({ scope: 'columns', columnNames: [columnName] });
 	}
 
 
 	private getDefaultCardTitle(columnName: string, sectionType?: string): string {
 		const effective = sectionType?.toLowerCase();
 		if (effective === 'memo' || (!effective && columnName.toLowerCase() === 'memo')) {
-			const now = new Date();
-			const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+			const date = dayKey(new Date());
 			return t('sync.memoTitle', { date });
 		}
 		if (effective === 'todo' || (!effective && columnName.toLowerCase() === 'todo')) return t('sync.todoTitle');
@@ -698,136 +711,285 @@ export class SyncEngine {
 	}
 
 	private async findOrCreateFile(): Promise<void> {
-		const rawPath = this.settings.dashboardFile.trim();
-		const path = rawPath.endsWith('.md') ? rawPath : `${rawPath}.md`;
-		const existing = this.app.vault.getFileByPath(path);
-		if (existing) {
-			this.file = existing;
+		const vault = this.app.vault;
+		const path = this.path;
+		if (!path || !validNoteLocation(vault, path) ||
+			path.toLowerCase() === markdownPath(this.settings.calendarFile ?? '')?.toLowerCase()) {
+			throw new Error('Invalid dashboard path');
+		}
+		if (isProtectedHome(this.app, path, true)) {
+			this.pause('sync.missing');
 			return;
 		}
-
-		const content = generateDefaultMarkdown();
-		this.file = await this.app.vault.create(path, content);
+		let file = vault.getFileByPath(path);
+		if (!file) {
+			await ensureNoteFolders(vault, path);
+			if (this.disposed || path !== this.path) return;
+			if (!validNoteLocation(vault, path) || path.toLowerCase() === markdownPath(this.settings.calendarFile ?? '')?.toLowerCase()) {
+				throw new Error('Dashboard location changed');
+			}
+			file = vault.getFileByPath(path);
+			if (!file) {
+				try {
+					file = await vault.create(path, generateDefaultMarkdown());
+				} catch (error) {
+					// 另一个视图可能已抢先完成创建，仍须按正常打开流程校验内容。
+					file = vault.getFileByPath(path);
+					if (!file) throw error;
+				}
+			}
+		}
+		if (path === this.path) this.file = file;
 	}
 
-	private deferredWriteTimer: ReturnType<typeof setTimeout> | null = null;
-	private renameEventRef: ReturnType<typeof this.app.vault.on> | null = null;
+	private pause(reason: string): void {
+		this.revision++;
+		this.readVersion++;
+		this.moves = [];
+		this.file = null;
+		this.blocked = reason;
+		this.data = this.committedData ?? parse('');
+		this.notifyCallbacks({ scope: 'full', reason: 'mixed' });
+	}
 
 	private registerFileWatcher(): void {
-		const filePath = this.file?.path;
-		this.eventRef = this.app.vault.on('modify', (file) => {
-			if (file instanceof TFile && file.path === filePath) {
-				this.onFileModify();
-			}
-		});
-
-		this.renameEventRef = this.app.vault.on('rename', (file: TAbstractFile, oldPath: string) => {
-			if (!this.data) return;
-			if (!(file instanceof TFile)) return;
-			this.handleFileRename(file, oldPath);
-		});
-	}
-
-	private handleFileRename(file: TFile, oldPath: string): void {
-		if (!this.data) return;
-		const newPath = file.path;
-		let changed = false;
-
-		const replace = (str: string): string => {
-			if (!str || !str.includes(oldPath)) return str;
-			changed = true;
-			return str.split(oldPath).join(newPath);
+		const vault = this.app.vault;
+		const changed = (entry: TAbstractFile) => {
+			if (entry instanceof TFile && entry.path === this.path) this.onFileModify();
 		};
-
-		const oldPathNoExt = oldPath.endsWith('.md') ? oldPath.slice(0, -3) : oldPath;
-		const newName = file.basename;
-
-		const quickActions = this.data.quickActions.map(action => {
-			if (action.type !== 'file') return action;
-			if (action.target !== oldPath && action.target !== oldPathNoExt) return action;
-			changed = true;
-			return { ...action, target: newPath, name: newName };
-		});
-
-		const banner = { ...this.data.banner, image: replace(this.data.banner.image) };
-
-		const columns = this.data.columns.map(col => ({
-			...col,
-			cards: col.cards.map(card => ({
-				...card,
-				coverImage: replace(card.coverImage),
-			})),
-		}));
-
-		if (!changed) return;
-
-		// Cancel pending re-parse to prevent race condition
-		if (this.debounceTimer) {
-			clearTimeout(this.debounceTimer);
-			this.debounceTimer = null;
-		}
-
-		this.data = { ...this.data, banner, quickActions, columns };
-		void this.writeToDisk({ scope: 'full', reason: 'mixed' });
-	}
-
-	private scheduleDeferredWrite(): void {
-		if (this.deferredWriteTimer) clearTimeout(this.deferredWriteTimer);
-		this.deferredWriteTimer = setTimeout(() => {
-			this.deferredWriteTimer = null;
-			if (this.data) {
-				void this.writeToDisk({ scope: 'full', reason: 'mixed' });
-			}
-		}, 1000);
+		this.events = [
+			vault.on('modify', changed),
+			vault.on('create', changed),
+			vault.on('delete', entry => {
+				if (entry !== this.file && !(entry instanceof TFolder && this.path?.startsWith(entry.path + '/'))) return;
+				this.pause('sync.missing');
+				this.onFileModify();
+			}),
+			vault.on('rename', (entry, old) => {
+				if (!this.path || this.disposed) return;
+				const folder = entry instanceof TFolder;
+				const path = movedPath(this.path, old, entry.path, folder);
+				if (path !== this.path && (folder || entry === this.file)) {
+					this.path = path;
+					if (markdownPath(path) !== path) {
+						this.pause('sync.location');
+						return;
+					}
+				}
+				if (this.file && !this.blocked) {
+					this.moves.push({ old, next: entry.path, file: entry instanceof TFile ? entry : undefined });
+				}
+				if (this.moves.length || entry.path === this.path || folder) this.onFileModify();
+			}),
+		];
 	}
 
 	private onFileModify(): void {
 		if (this.debounceTimer) clearTimeout(this.debounceTimer);
 		this.debounceTimer = setTimeout(() => {
-			void this.load('external');
+			this.debounceTimer = null;
+			void this.refresh().catch(() => new Notice(t('sync.conflict')));
 		}, this.debounceMs);
 	}
 
-	private async load(reason: 'initial' | 'external'): Promise<void> {
-		if (!this.file) return;
+	private rejectDuplicate(): false {
+		new Notice(t('sync.duplicate'));
+		return false;
+	}
 
-		const content = await this.app.vault.read(this.file);
-		const hash = simpleHash(content);
-		if (hash === this.lastWrittenHash) return;
-
-		this.data = parse(content);
+	private install(content: string, reason: 'initial' | 'external' | 'mixed'): void {
+		const cleared = reason !== 'initial' && !content.trim() && (this.baseline.trim() || this.blocked);
+		const parsed = cleared ? null : parseDashboardFile(content);
+		this.data = parsed ?? parse('');
+		this.baseline = content;
+		this.committedData = this.data;
+		this.blocked = !parsed ? 'sync.notHome' : hasDuplicateSections(parsed) ? 'sync.ambiguous'
+			: hasDuplicateCardIds(parsed) ? 'sync.cardId' : undefined;
 		this.notifyCallbacks({ scope: 'full', reason });
 	}
 
-	private async writeToDisk(update: DashboardUpdate | null = { scope: 'full', reason: 'mixed' }): Promise<void> {
-		if (!this.data || !this.file) return;
+	private async load(reason: 'initial' | 'external'): Promise<void> {
+		if (!this.path || this.disposed) return;
+		const version = ++this.readVersion;
+		const queue = this.writeQueue;
+		await queue;
+		const current = () => !this.disposed && version === this.readVersion && queue === this.writeQueue;
+		if (!current()) return;
+		const path = this.path;
+		if (path.toLowerCase() === markdownPath(this.settings.calendarFile ?? '')?.toLowerCase()) {
+			this.pause('sync.location');
+			return;
+		}
+		const vault = this.app.vault;
+		const candidate = vault.getFileByPath(path);
+		if (!candidate || markdownPath(path) !== path) {
+			if (this.file) this.pause('sync.missing');
+			return;
+		}
+		const replaced = candidate !== this.file;
+		let content: string;
+		try {
+			content = await vault.read(candidate);
+		} catch (error) {
+			if (current() && replaced) this.pause('sync.location');
+			throw error;
+		}
+		if (!current()) return;
+		if (path !== this.path || vault.getFileByPath(path) !== candidate) {
+			this.onFileModify();
+			return;
+		}
+		if (replaced) {
+			this.revision++;
+			this.moves = [];
+			this.file = candidate;
+		}
+		if (replaced || !this.data || content !== this.baseline) {
+			this.install(content, replaced ? 'mixed' : reason);
+		}
+		if (!current() || !this.moves.length) return;
+		const moves = this.moves.splice(0);
+		if (!this.data || this.blocked) return;
+		// 等宿主更新双链并合并同一批文件夹、子文件事件，基于最新磁盘内容修正剩余引用。
+		const updated = updateReferences(vault, this.data, moves);
+		if (updated === this.data) return;
+		this.data = updated;
+		await this.writeToDisk({ scope: 'full', reason: 'external' }, true, true);
+	}
 
-		const content = serialize(this.data);
-		const hash = simpleHash(content);
+	private requiresBackup(draft: DashboardData, update: DashboardUpdate | null): boolean {
+		if (update?.scope === 'full' || (update?.scope === 'columns' && update.columnNames.length > 1)) return true;
+		const before = this.committedData;
+		if (!before) return true;
+		if (before.quickActions.length > draft.quickActions.length) return true;
+		const cards = new Map(draft.columns.flatMap(col => col.cards.map(card => [card.id, card] as const)));
+		return before.columns.some((col, i) => (col.heatmapItems?.length ?? 0) > (draft.columns[i]?.heatmapItems?.length ?? 0)
+			|| col.cards.some(card => {
+				const next = cards.get(card.id);
+				return !next || next.tasks.length < card.tasks.length;
+			}));
+	}
 
-		const fileRef = this.file;
-		this.writeQueue = this.writeQueue.then(async () => {
+	private writeToDisk(update: DashboardUpdate | null, waitForSave = false, referencesOnly = false): Promise<boolean> {
+		if (this.disposed || !this.data) return Promise.resolve(false);
+		if (this.blocked) {
+			this.data = this.committedData;
+			new Notice(t(this.blocked));
+			return Promise.resolve(false);
+		}
+		if (!this.file) return Promise.resolve(false);
+		const draft = this.data;
+		const invalidIds = hasDuplicateCardIds(draft);
+		const file = this.file;
+		const revision = this.revision;
+		// 同步更新局部界面以保留键盘焦点。每个快照依赖前一项，失败后整条未提交的分支失效。
+		const result = this.writeQueue.then(async () => {
+			if (revision !== this.revision) return false;
+			const vault = this.app.vault;
+			let message = 'sync.failed';
+			let disk = this.baseline;
+			let content: string;
 			try {
-				const current = await this.app.vault.read(fileRef);
-
-				// Safety: skip write if new content is drastically smaller
-				if (current.length > 0 && content.length < current.length * 0.3) {
-					console.warn('Dashboard write skipped: new content significantly smaller than current file');
-					return;
+				if (invalidIds || hasDuplicateSections(draft)) {
+					message = invalidIds ? 'sync.cardId' : 'sync.ambiguous';
+					throw new Error(message);
 				}
-
-				// Backup current file before overwriting
-				await createDashboardBackup(this.app, this.backupDir, current);
-
-				await this.app.vault.modify(fileRef, content);
-				this.lastWrittenHash = hash;
-			} catch (err) {
-				console.error('Dashboard sync write failed:', err);
+				message = 'sync.roundTrip';
+				// 路径修正不增删或重排快捷项。以原位关联保留名称与目标同时变化的 YAML 扩展。
+				const local = serialize(draft, this.baseline, referencesOnly ? draft.quickActions : this.committedData?.quickActions);
+				// 正文误写二级标题或无效 YAML 时不能落盘后才发现分区结构改变。
+				const roundTrip = parse(local);
+				const sections = roundTrip.columns;
+				if (sections.length !== draft.columns.length || sections.some((col, i) => col.name !== draft.columns[i]?.name)) {
+					throw new Error('Invalid section structure');
+				}
+				if (hasDuplicateCardIds(roundTrip) || sections.some((col, i) => {
+					const cards = draft.columns[i]!.cards;
+					return col.cards.length !== cards.length || col.cards.some((card, j) =>
+						card.id !== cards[j]!.id && !cards[j]!.legacyMarkdown);
+				})) {
+					message = 'sync.cardId';
+					throw new Error(message);
+				}
+				if (!matchesDashboard(draft, roundTrip)) throw new Error(message);
+				message = 'sync.failed';
+				disk = await vault.read(file);
+				if (disk !== this.baseline) {
+					const incoming = parseDashboardFile(disk);
+					if (!incoming || hasDuplicateCardIds(incoming) || hasDuplicateSections(incoming)) {
+						message = 'sync.conflict';
+						throw new Error(message);
+					}
+				}
+				const merged = disk === this.baseline ? local : mergeSections(this.baseline, disk, local);
+				if (merged === null) {
+					message = 'sync.conflict';
+					throw new Error(message);
+				}
+				if (disk !== this.baseline && hasDuplicateCardIds(parse(merged))) {
+					message = 'sync.cardId';
+					throw new Error(message);
+				}
+				content = merged;
+				if (content.length < disk.length * 0.3) {
+					message = 'sync.shrink';
+					throw new Error(message);
+				}
+				const backup = await createDashboardBackup(this.app, this.backupDir, disk);
+				if (backup === 'failed' && this.requiresBackup(draft, update)) {
+					message = 'sync.backupRequired';
+					throw new Error(message);
+				}
+				const warning = backup === 'failed' ? 'sync.backupFailed' : backup === 'cleanupFailed' ? 'sync.backupCleanup' : undefined;
+				if (warning && this.backupWarning !== warning) new Notice(t(warning));
+				this.backupWarning = warning;
+				await vault.process(file, current => {
+					if (revision !== this.revision || current !== disk || vault.getFileByPath(file.path) !== file) {
+						message = 'sync.conflict';
+						throw new Error(message);
+					}
+					return content;
+				});
+			} catch {
+				if (revision !== this.revision) return false;
+				if (vault.getFileByPath(file.path) !== file) {
+					this.pause('sync.missing');
+					this.onFileModify();
+					return false;
+				}
+				try {
+					disk = await vault.read(file);
+				} catch {
+					disk = this.baseline;
+				}
+				if (revision !== this.revision) return false;
+				this.revision++;
+				if (waitForSave && disk === this.baseline && this.data === draft) {
+					// 输入框尚未卸载，仅回退内存，保留草稿以便重试。
+					this.data = this.committedData;
+				} else {
+					this.install(disk, 'mixed');
+				}
+				if (!this.blocked) new Notice(t(message));
+				return false;
 			}
+			if (revision !== this.revision) return false;
+			if (disk !== this.baseline) {
+				// 合并改变了其他分区，不能再写入从旧分区派生的快照。
+				if (this.data !== draft) new Notice(t('sync.conflict'));
+				this.revision++;
+				this.install(content, 'external');
+			} else {
+				this.baseline = content;
+				this.committedData = draft;
+				if (waitForSave && update) this.notifyCallbacks(update);
+			}
+			return true;
 		});
-
-		if (update) this.notifyCallbacks(update);
-		await this.writeQueue;
+		// 界面回调异常不能永久阻塞后续写入。
+		this.writeQueue = result.catch(() => false);
+		if (!waitForSave && update && !invalidIds && !hasDuplicateSections(draft)) this.notifyCallbacks(update);
+		return result;
 	}
 
 	private notifyCallbacks(update: DashboardUpdate): void {

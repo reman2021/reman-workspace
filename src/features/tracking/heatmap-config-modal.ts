@@ -1,28 +1,31 @@
-import { App, Modal } from 'obsidian';
+import { createButton } from '@reman/obsidian-ui';
+import { dayChoices } from './choices';
+import { clearFieldError, showFieldError } from '../../ui/field-error';
+import { App, Notice } from 'obsidian';
+import { maxTrackingDays, validTrackingDays } from './days';
 import type { HeatmapItem } from '../../core/types';
 import { suggestTrackerKeys } from './service';
 import { t } from '../../core/i18n';
+import { DashboardModal } from '../../ui/dashboard-modal';
 import { initializeDashboardModal } from '../../ui/theme';
-import { createModalInputField } from '../../ui/modal-form';
+import { createSaveActions, createModalInputField } from '../../ui/modal-form';
 
-export class HeatmapConfigModal extends Modal {
-	private onSave: (item: HeatmapItem) => void;
+export class HeatmapConfigModal extends DashboardModal {
+	private onSave: (item: HeatmapItem) => void | Promise<boolean>;
 	private existing: HeatmapItem | null;
 
-	private keyValue = '';
 	private labelValue = '';
 	private daysValue = 30;
 
 	constructor(
 		app: App,
-		onSave: (item: HeatmapItem) => void,
+		onSave: (item: HeatmapItem) => void | Promise<boolean>,
 		existing?: HeatmapItem,
 	) {
 		super(app);
 		this.onSave = onSave;
 		this.existing = existing ?? null;
 		if (existing) {
-			this.keyValue = existing.key;
 			this.labelValue = existing.label;
 			this.daysValue = existing.days;
 		}
@@ -30,9 +33,7 @@ export class HeatmapConfigModal extends Modal {
 
 	onOpen(): void {
 		const { contentEl } = this;
-		contentEl.addClass('dashboard-modal');
-		initializeDashboardModal(this);
-		contentEl.createEl('h2', { text: t('heatmap.configTitle') });
+		initializeDashboardModal(this, t('heatmap.configTitle'));
 
 		const form = contentEl.createDiv({ cls: 'dashboard-modal-form' });
 
@@ -51,13 +52,11 @@ export class HeatmapConfigModal extends Modal {
 		const keyInput = createModalInputField(form, {
 			label: t('heatmap.keyLabel'),
 			placeholder: t('heatmap.keyPlaceholder'),
-			value: this.keyValue,
+			value: this.existing?.key,
 			fieldClass: 'chart-config-field',
 		});
 		const keyField = keyInput.parentElement!;
-		keyInput.addEventListener('input', () => {
-			this.keyValue = keyInput.value.trim();
-		});
+		keyInput.required = true;
 
 		// Suggested keys
 		const suggestions = suggestTrackerKeys(this.app);
@@ -66,10 +65,10 @@ export class HeatmapConfigModal extends Modal {
 			sugWrap.createDiv({ cls: 'tracker-key-suggestions-label', text: t('heatmap.keySuggestions') });
 			const tagRow = sugWrap.createDiv({ cls: 'tracker-key-tags' });
 			for (const k of suggestions.slice(0, 8)) {
-				const tag = tagRow.createEl('button', { cls: 'tracker-key-tag', text: k });
+				const tag = createButton(tagRow, k, 'tracker-key-tag');
 				tag.addEventListener('click', () => {
-					this.keyValue = k;
 					keyInput.value = k;
+					clearFieldError(keyInput);
 					if (!labelInput.value.trim()) {
 						this.labelValue = k;
 						labelInput.value = k;
@@ -78,50 +77,28 @@ export class HeatmapConfigModal extends Modal {
 			}
 		}
 
-		// Days selector
-		const daysField = form.createDiv({ cls: 'chart-config-field' });
-		daysField.createEl('label', { text: t('heatmap.daysLabel') });
-		const daysRow = daysField.createDiv({ cls: 'chart-config-type-row' });
-
-		const dayOptions = [
-			{ value: 30, label: '30 ' + t('tracker.days') },
-			{ value: 90, label: '90 ' + t('tracker.days') },
-			{ value: 180, label: '180 ' + t('tracker.days') },
-			{ value: 365, label: '365 ' + t('tracker.days') },
-		];
-
-		for (const opt of dayOptions) {
-			const btn = daysRow.createEl('button', {
-				cls: 'chart-config-type-btn' + (opt.value === this.daysValue ? ' active' : ''),
-				text: opt.label,
-			});
-			btn.addEventListener('click', () => {
-				this.daysValue = opt.value;
-				daysRow.querySelectorAll('.chart-config-type-btn').forEach(b => b.removeClass('active'));
-				btn.addClass('active');
-			});
-		}
+		dayChoices(form, [30, 90, 180, 365], this.daysValue, days => { this.daysValue = days; });
 
 		// Actions
-		const actions = form.createDiv({ cls: 'dashboard-modal-actions' });
-		const saveBtn = actions.createEl('button', { text: t('common.save'), cls: 'mod-cta' });
-		saveBtn.addEventListener('click', () => {
-			if (!this.keyValue) return;
-			const label = this.labelValue || this.keyValue;
-			this.onSave({
+		const { confirm: saveBtn } = createSaveActions(form, async () => {
+			const key = keyInput.value.trim();
+			if (!key) return showFieldError(keyInput, t('field.keyRequired'));
+			if (!validTrackingDays(this.daysValue)) {
+				new Notice(t('tracker.invalidDays', { max: maxTrackingDays }));
+				form.querySelector<HTMLElement>('.chart-config-type-btn')?.focus();
+				return;
+			}
+			const label = this.labelValue || key;
+			if (await this.onSave({
 				id: this.existing?.id ?? `hm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-				key: this.keyValue,
+				key,
 				label,
 				days: this.daysValue,
-			});
-			this.close();
-		});
-
-		const cancelBtn = actions.createEl('button', { text: t('common.cancel') });
-		cancelBtn.addEventListener('click', () => this.close());
+			}) !== false) this.close();
+		}, () => this.close());
 
 		keyInput.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter') {
+			if (!e.isComposing && !e.defaultPrevented && !e.repeat && e.key === 'Enter') {
 				e.preventDefault();
 				saveBtn.click();
 			}

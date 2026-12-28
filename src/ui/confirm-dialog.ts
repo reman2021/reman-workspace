@@ -1,68 +1,33 @@
+import { Notice, type App } from 'obsidian';
+import { confirmDialog } from '@reman/obsidian-ui';
+import { returnFocus } from './return-focus';
 import { t } from '../core/i18n';
-import { inheritDashboardThemeVars } from './theme';
+import { initializeDashboardModal } from './theme';
 
 interface ConfirmOptions {
+	source?: HTMLElement | null;
 	title: string;
 	message: string;
 	confirmText?: string;
+	danger?: boolean;
+	/** 返回 false 时业务层已提示原因，保留确认框以便重试。 */
+	commit?: () => Promise<boolean>;
 }
 
-export function showConfirmDialog(_app: unknown, options: ConfirmOptions): Promise<boolean> {
-	return new Promise((resolve) => {
-		let resolved = false;
-		const done = (value: boolean) => {
-			if (resolved) return;
-			resolved = true;
-			document.removeEventListener('keydown', onKeydown);
-			resolve(value);
-		};
-
-		// Full-screen overlay
-		const overlay = document.body.createDiv({ cls: 'dashboard-confirm-overlay' });
-
-		// Dialog card
-		const dialog = overlay.createDiv({ cls: 'dashboard-confirm-card' });
-		inheritDashboardThemeVars(dialog);
-
-		dialog.createEl('h3', { text: options.title, cls: 'dashboard-confirm-title' });
-		dialog.createEl('p', { text: options.message, cls: 'dashboard-confirm-message' });
-
-		const actions = dialog.createDiv({ cls: 'dashboard-confirm-actions' });
-
-		const cancelBtn = actions.createEl('button', {
-			text: t('common.cancel'),
-			cls: 'dashboard-confirm-cancel',
-		});
-		cancelBtn.addEventListener('click', () => {
-			overlay.remove();
-			done(false);
-		});
-
-		const deleteBtn = actions.createEl('button', {
-			text: options.confirmText ?? t('common.delete'),
-			cls: 'dashboard-confirm-delete',
-		});
-		deleteBtn.addEventListener('click', () => {
-			overlay.remove();
-			done(true);
-		});
-
-		// Close on overlay click
-		overlay.addEventListener('click', (e) => {
-			if (e.target === overlay) {
-				overlay.remove();
-				done(false);
-			}
-		});
-
-		// Close on Escape
-		const onKeydown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				document.removeEventListener('keydown', onKeydown);
-				overlay.remove();
-				done(false);
-			}
-		};
-		document.addEventListener('keydown', onKeydown);
+export function showConfirmDialog(app: App, options: ConfirmOptions): Promise<boolean> {
+	const trigger = (options.source?.ownerDocument ?? window.activeDocument ?? document).activeElement;
+	const { source, commit, ...dialog } = options;
+	return confirmDialog(app, {
+		...dialog,
+		onConfirm: commit,
+		onError: () => { new Notice(t('actions.failed')); },
+		initialize: (modal, title) => {
+			initializeDashboardModal(modal, title, source ?? trigger?.closest<HTMLElement>('.dashboard-modal, .reman-workspace-root'));
+		},
+		cancelText: t('common.cancel'),
+		confirmText: options.confirmText ?? t('common.delete'),
+		danger: options.danger ?? true,
+	}).finally(() => {
+		returnFocus(trigger);
 	});
 }

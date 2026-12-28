@@ -1,4 +1,4 @@
-import { App } from 'obsidian';
+import type { MarkdownIndex } from '../../data/markdown-index';
 import { t } from '../../core/i18n';
 
 export interface RecentDoc {
@@ -7,17 +7,12 @@ export interface RecentDoc {
 	relativeTime: string;
 }
 
-export function getRecentDocs(app: App, count: number): RecentDoc[] {
-	const files = app.vault.getMarkdownFiles();
-	const sorted = files
-		.filter(f => !f.path.startsWith('.'))
-		.sort((a, b) => b.stat.mtime - a.stat.mtime)
-		.slice(0, count);
-
+export function getRecentDocs(index: MarkdownIndex, count: number, refresh = false): RecentDoc[] {
+	const sorted = index.recent(count, refresh);
 	return sorted.map(f => ({
 		name: f.basename,
 		path: f.path,
-		relativeTime: formatRelativeTime(f.stat.mtime),
+		relativeTime: formatRelativeTime(f.mtime),
 	}));
 }
 
@@ -36,12 +31,17 @@ export function renderRecentDocs(
 
 	const list = section.createDiv({ cls: 'dashboard-recent-list' });
 	for (const doc of docs) {
-		const item = list.createDiv({ cls: 'dashboard-recent-item' });
-		item.createEl('span', { text: doc.name, cls: 'dashboard-recent-name' });
+		const item = list.createEl('button', { cls: 'dashboard-recent-item', attr: { type: 'button' } });
+		item.dataset.path = doc.path;
+		const duplicate = docs.some(other => other !== doc && other.name === doc.name);
+		const name = item.createEl('span', { text: doc.name, cls: 'dashboard-recent-name' });
+		if (duplicate) {
+			const folder = doc.path.slice(0, doc.path.lastIndexOf('/') + 1) || '/';
+			name.createEl('small', { text: folder, cls: 'dashboard-recent-folder' });
+		}
 		item.createEl('span', { text: doc.relativeTime, cls: 'dashboard-recent-time' });
 		item.addEventListener('click', () => onClick(doc.path));
-		item.setAttribute('role', 'button');
-		item.setAttribute('aria-label', t('common.open', { name: doc.name }));
+		item.setAttribute('aria-label', t('common.open', { name: duplicate ? doc.path : doc.name }));
 	}
 }
 

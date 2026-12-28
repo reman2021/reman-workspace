@@ -1,28 +1,36 @@
+import { initializeModal } from '@reman/obsidian-ui';
 import type { Modal } from 'obsidian';
 import { findDashboardRoot } from '../core/identity';
 
-/** Style Obsidian's actual modal surface, leaving the content as a plain layout. */
-export function initializeDashboardModal(modal: Modal): void {
-	modal.containerEl.removeClass('modal--dashboard');
-	modal.modalEl.addClass('modal--dashboard');
-	modal.contentEl.addClass('dashboard-modal');
-	const source = findDashboardRoot();
-	const theme = source?.dataset.theme ?? modal.containerEl.dataset.theme;
-	if (theme) modal.modalEl.dataset.theme = theme;
-	modal.containerEl.removeAttribute('data-theme');
-	inheritDashboardThemeVars(modal.modalEl, source);
-	modal.containerEl.querySelector('.modal-bg')?.addClass('modal-bg--dashboard');
+/** 标题和外框由 Obsidian 渲染，工作台变量仅供正文控件使用。 */
+export function initializeDashboardModal(modal: Modal & { themeSource?: HTMLElement | null }, title: string, source = modal.themeSource): void {
+	initializeModal(modal, title, 'dashboard-modal', 'modal--dashboard');
+	inheritDashboardThemeVars(modal.contentEl, source);
+	const root = modal.contentEl;
+	queueMicrotask(() => {
+		if (!root.isConnected || root.contains(root.ownerDocument.activeElement)) return;
+		const modals = root.ownerDocument.querySelectorAll('.modal-container');
+		if (modals[modals.length - 1] !== modal.containerEl) return;
+		const first = (selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector))
+			.find(el => !el.matches(':disabled') && el.tabIndex >= 0 && el.getClientRects().length);
+		(first('input, textarea, select') ?? first('button:not(.mod-warning)'))?.focus({ preventScroll: true });
+	});
 }
 
 export function inheritDashboardThemeVars(target: HTMLElement, source?: HTMLElement | null): void {
-	const dashboardRoot = findDashboardRoot(source);
-	if (!(dashboardRoot instanceof HTMLElement)) return;
-	const styles = getComputedStyle(dashboardRoot);
+	// 二级弹窗和日期选择器优先沿用上一级弹窗或浮层。
+	const owner = source?.closest<HTMLElement>('.dashboard-modal, .dashboard-task-reminder-popup, .dashboard-library-filter-popup')
+		?? findDashboardRoot(source);
+	const styles = owner?.ownerDocument.defaultView?.getComputedStyle(owner);
+	if (!styles) return;
 	const themeVars = [
 		'--db-bg',
 		'--db-bg-card',
 		'--db-bg-card-hover',
 		'--db-bg-hover',
+		'--db-bg-hover-soft',
+		'--db-bg-hover-strong',
+		'--db-link',
 		'--db-bg-input',
 		'--db-bg-btn',
 		'--db-bg-btn-hover',
@@ -47,8 +55,6 @@ export function inheritDashboardThemeVars(target: HTMLElement, source?: HTMLElem
 		'--db-radius-md',
 		'--db-radius-sm',
 		'--db-radius-lg',
-		'--db-motion-fast',
-		'--db-motion-standard',
 		'--db-focus-ring',
 		'--db-font',
 		'--db-backdrop-blur',
@@ -57,6 +63,10 @@ export function inheritDashboardThemeVars(target: HTMLElement, source?: HTMLElem
 	];
 	for (const name of themeVars) {
 		const value = styles.getPropertyValue(name).trim();
-		if (value) target.style.setProperty(name, value);
+		if (!value) continue;
+		target.style.setProperty(name, value);
+		// 月历和公共控件直接使用 --rm-*，沿用所属视图解析后的对应值。
+		const token = name.replace('--db-', '--rm-');
+		if (styles.getPropertyValue(token)) target.style.setProperty(token, value);
 	}
 }

@@ -1,8 +1,12 @@
-import { App, Modal, setIcon } from 'obsidian';
+import { createButton } from '@reman/obsidian-ui';
+import { quotePreview } from './quote-preview';
+import { createIconButton } from '../../ui/icon-button';
+import { App } from 'obsidian';
 import type { BannerData } from '../../core/types';
 import { t } from '../../core/i18n';
+import { DashboardModal } from '../../ui/dashboard-modal';
 import { initializeDashboardModal } from '../../ui/theme';
-import { createModalInputField, createModalTextareaField } from '../../ui/modal-form';
+import { createSaveActions, createModalInputField, createModalTextareaField } from '../../ui/modal-form';
 
 export function renderBanner(
 	container: HTMLElement,
@@ -34,11 +38,7 @@ export function renderBanner(
 		text: banner.author,
 	});
 
-	const editBtn = overlay.createEl('button', {
-		cls: 'dashboard-banner-edit-btn',
-		attr: { 'aria-label': t('banner.editLabel') },
-	});
-	setIcon(editBtn, 'wand');
+	const editBtn = createIconButton(overlay, 'wand', t('banner.editLabel'), 'dashboard-banner-edit-btn');
 	editBtn.addEventListener('click', (e) => {
 		e.stopPropagation();
 		onEdit();
@@ -53,11 +53,12 @@ export function resolveVaultImage(app: App, relativePath: string): string | null
 	return file ? app.vault.getResourcePath(file) : null;
 }
 
-export class BannerEditModal extends Modal {
+export class BannerEditModal extends DashboardModal {
 	private banner: BannerData;
-	private onSave: (updates: Partial<BannerData>) => void;
+	private stopPreview?: () => void;
+	private onSave: (updates: Partial<BannerData>) => void | Promise<boolean>;
 
-	constructor(app: App, banner: BannerData, onSave: (updates: Partial<BannerData>) => void) {
+	constructor(app: App, banner: BannerData, onSave: (updates: Partial<BannerData>) => void | Promise<boolean>) {
 		super(app);
 		this.banner = banner;
 		this.onSave = onSave;
@@ -65,9 +66,7 @@ export class BannerEditModal extends Modal {
 
 	onOpen(): void {
 		const { contentEl } = this;
-		contentEl.addClass('dashboard-modal');
-		initializeDashboardModal(this);
-		contentEl.createEl('h2', { text: t('banner.editTitle') });
+		initializeDashboardModal(this, t('banner.editTitle'));
 
 		const form = contentEl.createDiv({ cls: 'dashboard-modal-form' });
 
@@ -100,11 +99,10 @@ export class BannerEditModal extends Modal {
 		});
 		colorInput.value = /^#[0-9a-f]{6}$/i.test(quoteColor) ? quoteColor : '#ffffff';
 		colorInput.addEventListener('input', () => { quoteColor = colorInput.value; });
-		colorField.createEl('button', {
-			cls: 'dashboard-banner-color-reset',
-			text: t('banner.resetColor'),
-			attr: { type: 'button' },
-		}).addEventListener('click', () => { quoteColor = ''; colorInput.value = '#ffffff'; });
+		createButton(colorField, t('banner.resetColor'), 'dashboard-banner-color-reset').addEventListener('click', () => {
+			quoteColor = '';
+		});
+		this.stopPreview = quotePreview(colorField, quoteInput, colorInput, this.themeSource, () => quoteColor);
 
 		const imageInput = createModalTextareaField(form, {
 			label: t('banner.imagesLabel'),
@@ -113,26 +111,20 @@ export class BannerEditModal extends Modal {
 			rows: 4,
 		});
 
-		const actions = form.createDiv({ cls: 'dashboard-modal-actions' });
-
-		const saveBtn = actions.createEl('button', { text: t('common.save'), cls: 'mod-cta' });
-		saveBtn.addEventListener('click', () => {
-			this.onSave({
+		createSaveActions(form, async () => {
+			if (await this.onSave({
 				quote: quoteInput.value,
 				author: authorInput.value,
 				image: '',
 				images: imageInput.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
 				quoteLibraryPath: libraryInput.value.trim(),
 				quoteColor,
-			});
-			this.close();
-		});
-
-		const cancelBtn = actions.createEl('button', { text: t('common.cancel') });
-		cancelBtn.addEventListener('click', () => this.close());
+			}) !== false) this.close();
+		}, () => this.close());
 	}
 
 	onClose(): void {
+		this.stopPreview?.();
 		const { contentEl } = this;
 		contentEl.empty();
 	}

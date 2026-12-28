@@ -1,18 +1,23 @@
+import { Notice } from 'obsidian';
+import { clearFieldError, showFieldError } from '../../ui/field-error';
+import { createIconButton } from '../../ui/icon-button';
+import { createModalInputField, createSaveActions } from '../../ui/modal-form';
 import { handleAsync } from '../../utils/async';
-import { Modal, setIcon } from 'obsidian';
 import type DashboardPlugin from '../../main';
 import type { TaskTemplate } from '../../core/types';
 import { t } from '../../core/i18n';
 import { showConfirmDialog } from '../../ui/confirm-dialog';
+import { DashboardModal } from '../../ui/dashboard-modal';
 import { initializeDashboardModal } from '../../ui/theme';
 
-type TemplateSelectCallback = (template: TaskTemplate) => void;
+type TemplateSelectCallback = (template: TaskTemplate) => void | Promise<boolean>;
 
-export class TemplatePickerModal extends Modal {
+export class TemplatePickerModal extends DashboardModal {
 	private plugin: DashboardPlugin;
 	private onSelect: TemplateSelectCallback;
 	private mode: 'pick' | 'edit' = 'pick';
 	private editingTemplate: TaskTemplate | null = null;
+	private original?: string;
 
 	constructor(
 		app: import('obsidian').App,
@@ -25,9 +30,6 @@ export class TemplatePickerModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.addClass('dashboard-modal');
-		initializeDashboardModal(this);
 		this.render();
 	}
 
@@ -40,12 +42,8 @@ export class TemplatePickerModal extends Modal {
 		return this.plugin.settings.taskTemplates ?? [];
 	}
 
-	private async saveTemplates(templates: TaskTemplate[]): Promise<void> {
-		this.plugin.settings = {
-			...this.plugin.settings,
-			taskTemplates: templates,
-		};
-		await this.plugin.saveSettings();
+	private saveTemplates(templates: TaskTemplate[]): Promise<void> {
+		return this.plugin.saveSettings({ taskTemplates: templates });
 	}
 
 	private render(): void {
@@ -59,10 +57,9 @@ export class TemplatePickerModal extends Modal {
 
 		const templates = this.getTemplates();
 
-		const header = contentEl.createDiv({ cls: 'template-modal-header' });
-		header.createEl('h2', { text: t('template.selectTemplate') });
+		initializeDashboardModal(this, t('template.selectTemplate'));
 
-		const manageBtn = header.createEl('button', {
+		const manageBtn = contentEl.createEl('button', {
 			cls: 'template-modal-manage-btn',
 			text: t('template.manageTemplates'),
 		});
@@ -89,10 +86,10 @@ export class TemplatePickerModal extends Modal {
 
 		const list = contentEl.createDiv({ cls: 'template-modal-list' });
 
-		let selectedId: string | null = null;
+		let selected: TaskTemplate | undefined;
 
 		for (const tmpl of templates) {
-			const item = list.createDiv({ cls: 'template-modal-item' });
+			const item = list.createEl('button', { cls: 'template-modal-item', attr: { type: 'button', 'aria-pressed': 'false' } });
 			item.dataset.templateId = tmpl.id;
 
 			const info = item.createDiv({ cls: 'template-modal-item-info' });
@@ -119,10 +116,11 @@ export class TemplatePickerModal extends Modal {
 
 			item.addEventListener('click', () => {
 				list.querySelectorAll('.template-modal-item').forEach(el => {
-					(el as HTMLElement).removeClass('template-modal-item--selected');
+					el.toggleClass('template-modal-item--selected', el === item);
+					el.setAttribute('aria-pressed', String(el === item));
 				});
-				item.addClass('template-modal-item--selected');
-				selectedId = tmpl.id;
+				confirmBtn.disabled = false;
+				selected = tmpl;
 			});
 		}
 
@@ -132,25 +130,20 @@ export class TemplatePickerModal extends Modal {
 			cls: 'mod-cta',
 			text: t('template.confirm'),
 		});
+		confirmBtn.disabled = true;
 		confirmBtn.addEventListener('click', () => {
-			if (!selectedId) return;
-			const found = templates.find(tmpl => tmpl.id === selectedId);
-			if (found) {
-				this.onSelect(found);
-				this.close();
-			}
+			const choice = selected;
+			if (choice) void this.saveSelection(() => this.onSelect(choice));
 		});
 	}
 
 	private renderEditMode(contentEl: HTMLElement): void {
 		const templates = this.getTemplates();
-		const isNew = this.editingTemplate === null;
 		const editing = this.editingTemplate;
+		const editingExisting = this.original !== undefined;
+		initializeDashboardModal(this, t(!editing ? 'template.manageTemplates' : editingExisting ? 'template.edit' : 'template.create'));
 
-		const header = contentEl.createDiv({ cls: 'template-modal-header' });
-		header.createEl('h2', { text: isNew ? t('template.create') : t('template.edit') });
-
-		const backBtn = header.createEl('button', {
+		const backBtn = contentEl.createEl('button', {
 			cls: 'template-modal-back-btn',
 			text: t('template.back'),
 		});
@@ -161,7 +154,7 @@ export class TemplatePickerModal extends Modal {
 		});
 
 		// Template list (when not editing a specific template)
-		if (isNew) {
+		if (!editing) {
 			if (templates.length > 0) {
 				const existingList = contentEl.createDiv({ cls: 'template-modal-manage-list' });
 				for (const tmpl of templates) {
@@ -172,31 +165,36 @@ export class TemplatePickerModal extends Modal {
 						text: t('template.taskCount', { count: tmpl.tasks.length }),
 					});
 
-					const editBtn = row.createEl('button', {
-						cls: 'template-modal-manage-edit',
-						attr: { 'aria-label': t('template.edit') },
-					});
-					setIcon(editBtn, 'pencil');
+					const editBtn = createIconButton(row, 'pencil', t('template.edit'), 'template-modal-manage-edit');
+					editBtn.setAttribute('aria-description', tmpl.name);
 					editBtn.addEventListener('click', () => {
+						this.original = JSON.stringify(tmpl);
 						this.editingTemplate = { ...tmpl, tasks: [...tmpl.tasks] };
 						this.render();
 					});
 
-					const deleteBtn = row.createEl('button', {
-						cls: 'template-modal-manage-delete',
-						attr: { 'aria-label': t('template.delete') },
-					});
-					setIcon(deleteBtn, 'trash-2');
+					const deleteBtn = createIconButton(row, 'trash-2', t('template.delete'), 'template-modal-manage-delete');
+					deleteBtn.setAttribute('aria-description', tmpl.name);
 					const tmplId = tmpl.id;
 					deleteBtn.addEventListener('click', handleAsync(async () => {
 						const confirmed = await showConfirmDialog(this.app, {
+							source: contentEl,
 							title: t('common.confirmDelete'),
-							message: t('common.confirmDeleteMessage'),
+							message: t('actions.deleteTemplate', { name: tmpl.name }),
+							commit: async () => {
+								const latest = this.getTemplates();
+								const matches = latest.filter(item => item.id === tmplId);
+								if (matches.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(tmpl)) {
+									new Notice(t('actions.templateChanged'));
+									return false;
+								}
+								await this.saveTemplates(latest.filter(item => item.id !== tmplId));
+								return true;
+							},
 						});
 						if (!confirmed) return;
-						const updated = templates.filter(item => item.id !== tmplId);
-						await this.saveTemplates(updated);
 						this.render();
+						contentEl.querySelector<HTMLElement>('.template-modal-manage-edit, .template-modal-create-btn')?.focus();
 					}));
 				}
 			}
@@ -206,6 +204,7 @@ export class TemplatePickerModal extends Modal {
 				text: t('template.create'),
 			});
 			createBtn.addEventListener('click', () => {
+				this.original = undefined;
 				this.editingTemplate = {
 					id: `tmpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
 					name: '',
@@ -219,15 +218,9 @@ export class TemplatePickerModal extends Modal {
 		// Edit form
 		const form = contentEl.createDiv({ cls: 'template-modal-form' });
 
-		const nameField = form.createDiv({ cls: 'template-modal-field' });
-		nameField.createEl('label', { text: t('template.nameLabel') });
-		const nameInput = nameField.createEl('input', {
-			cls: 'dashboard-modal-input template-modal-input',
-			attr: {
-				type: 'text',
-				placeholder: t('template.namePlaceholder'),
-				value: editing!.name,
-			},
+		const nameInput = createModalInputField(form, {
+			fieldClass: 'template-modal-field', inputClass: 'template-modal-input',
+			label: t('template.nameLabel'), placeholder: t('template.namePlaceholder'), value: editing.name,
 		});
 
 		const tasksField = form.createDiv({ cls: 'template-modal-field' });
@@ -241,13 +234,14 @@ export class TemplatePickerModal extends Modal {
 			taskList.empty();
 			taskInputs.length = 0;
 
-			const tasks = editing!.tasks;
+			const tasks = editing.tasks.length ? editing.tasks : [''];
 			for (let i = 0; i < tasks.length; i++) {
 				const taskRow = taskList.createDiv({ cls: 'template-modal-task-row' });
 				const input = taskRow.createEl('input', {
-					cls: 'dashboard-modal-input template-modal-input',
+					cls: 'rm-input dashboard-modal-input template-modal-input',
 					attr: {
 						type: 'text',
+						'aria-label': t('template.tasksLabel') + ' ' + (i + 1),
 						placeholder: t('template.taskPlaceholder'),
 						value: tasks[i] ?? '',
 					},
@@ -256,20 +250,19 @@ export class TemplatePickerModal extends Modal {
 
 				const taskIndex = i;
 				input.addEventListener('input', () => {
-					const newTasks = [...editing!.tasks];
+					const newTasks = [...editing.tasks];
 					newTasks[taskIndex] = input.value;
-					editing!.tasks = newTasks;
+					editing.tasks = newTasks;
+					if (taskInputs[0] && input.value.trim()) clearFieldError(taskInputs[0]);
 				});
 
-				const removeBtn = taskRow.createEl('button', {
-					cls: 'template-modal-task-remove',
-					attr: { 'aria-label': t('template.delete') },
-				});
-				setIcon(removeBtn, 'x');
+				const removeBtn = createIconButton(taskRow, 'x', t('template.delete'), 'template-modal-task-remove');
+				removeBtn.setAttribute('aria-description', t('template.tasksLabel') + ' ' + (i + 1));
 				removeBtn.addEventListener('click', () => {
-					const newTasks = editing!.tasks.filter((_, idx) => idx !== taskIndex);
-					editing!.tasks = newTasks.length === 0 ? [''] : newTasks;
+					const newTasks = editing.tasks.filter((_, idx) => idx !== taskIndex);
+					editing.tasks = newTasks.length === 0 ? [''] : newTasks;
 					renderTaskInputs();
+					taskInputs[Math.min(taskIndex, taskInputs.length - 1)]?.focus();
 				});
 			}
 
@@ -278,7 +271,7 @@ export class TemplatePickerModal extends Modal {
 				text: t('template.addTask'),
 			});
 			addTaskBtn.addEventListener('click', () => {
-				editing!.tasks = [...editing!.tasks, ''];
+				editing.tasks = [...editing.tasks, ''];
 				renderTaskInputs();
 				const lastInput = taskInputs[taskInputs.length - 1];
 				if (lastInput) {
@@ -289,27 +282,31 @@ export class TemplatePickerModal extends Modal {
 
 		renderTaskInputs();
 
-		const actions = form.createDiv({ cls: 'template-modal-form-actions' });
-
-		const saveBtn = actions.createEl('button', {
-			cls: 'mod-cta',
-			text: t('template.save'),
-		});
-		saveBtn.addEventListener('click', handleAsync(async () => {
+		const back = () => {
+			this.editingTemplate = null;
+			this.mode = 'edit';
+			this.render();
+		};
+		const { actions, confirm } = createSaveActions(form, async () => {
 			const name = nameInput.value.trim();
 			if (!name) {
-				nameInput.focus();
-				return;
+				return showFieldError(nameInput, t('field.templateName'));
 			}
 
-			const tasks = editing!.tasks.filter(task => task.trim() !== '');
+			const tasks = editing.tasks.filter(task => task.trim() !== '');
 			if (tasks.length === 0) {
-				return;
+				const first = taskInputs[0]!;
+				return showFieldError(first, t('field.tasks'), first.parentElement!);
 			}
 
-			const saved: TaskTemplate = { ...editing!, name, tasks: [...tasks] };
+			const saved: TaskTemplate = { ...editing, name, tasks: [...tasks] };
 
 			const existing = [...this.getTemplates()];
+			const matches = existing.filter(tmpl => tmpl.id === saved.id);
+			if (matches.length > 1 || JSON.stringify(matches[0]) !== this.original) {
+				new Notice(t('actions.templateChanged'));
+				return;
+			}
 			const idx = existing.findIndex(tmpl => tmpl.id === saved.id);
 			if (idx >= 0) {
 				existing[idx] = saved;
@@ -317,11 +314,20 @@ export class TemplatePickerModal extends Modal {
 				existing.push(saved);
 			}
 
-			await this.saveTemplates(existing);
-			this.editingTemplate = null;
-			this.mode = 'edit';
-			this.render();
-		}));
+			try {
+				await this.saveTemplates(existing);
+				back();
+			} catch {
+				new Notice(t('actions.failed'));
+			}
+		}, back);
+		actions.addClass('template-modal-form-actions');
+		form.onkeydown = event => {
+			if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+			event.preventDefault();
+			event.stopPropagation();
+			if (!confirm.disabled) back();
+		};
 
 		nameInput.focus();
 	}

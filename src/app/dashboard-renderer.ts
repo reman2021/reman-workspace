@@ -1,17 +1,31 @@
+import { readViewPreference, saveViewPreference } from '../data/view-preferences';
+import { bindFileDrop } from '../features/cards/file-drop';
+import { MarkdownIndex } from '../data/markdown-index';
+import { parseDocPaths } from '../core/project-links';
+import { bindActionMenu, closeMenusIn } from '../ui/action-menu';
+import { CardDrag } from '../ui/card-drag';
+import { sectionNameTaken } from '../core/sections';
+import { linkedLabel, openLinkedFile } from '../ui/open-file';
+import { searchFiles } from '../utils/file-search';
+import { editable, keyboardAction, resultKeys } from '../ui/keyboard';
+import { addReorderHandle } from '../ui/reorder';
+import { showFieldError } from '../ui/field-error';
+import { createIconButton } from '../ui/icon-button';
+import { bindInlineEdit } from '../ui/inline-edit';
+import { isStringArray } from '../utils/validation';
 import { handleAsync } from '../utils/async';
 import { App, setIcon } from 'obsidian';
 import type { DashboardData, DashboardColumn, DashboardCard, RenderCallbacks, DashboardSettings, CardSize } from '../core/types';
 import { t } from '../core/i18n';
-import { renderLibrarySection } from '../features/library/section';
-import { destroyLibraryPopups } from '../features/library/calendar-popup';
+import { type LibraryPosition, renderLibrarySection, disposeLibraries } from '../features/library/section';
 import { resolveVaultImage } from '../features/banner';
 import { showConfirmDialog } from '../ui/confirm-dialog';
-import { readAllFrontmatterTrackerData } from '../features/tracking/service';
-import { destroyAllTrackerCharts, destroyTrackerChartsIn, renderTrackerBody } from '../features/tracking/render';
-import { getDashboardCssColor } from '../ui/css-color';
+import { bindTracking } from '../features/tracking/live';
+import { latestStreak } from '../features/tracking/service';
+import { destroyTrackerChartsIn, enableHeatmapNavigation, renderTrackerBody } from '../features/tracking/render';
 import { renderTaskBody } from '../features/cards/task-renderer';
 import { renderMemoBody } from '../features/cards/memo-renderer';
-import { closeAllReminderPopups } from '../features/cards/reminder-popup';
+import { closePopupsIn } from '../ui/anchored-popup';
 
 export { renderSidebarWeekCalendar } from './sidebar-calendar';
 import {
@@ -20,26 +34,17 @@ import {
 	SHOW_ARCHIVED_STORAGE_KEY,
 	LEGACY_SHOW_ARCHIVED_STORAGE_KEY,
 } from '../core/identity';
-export function destroyAllCharts(): void {
-	destroyLibraryPopups();
-	closeAllReminderPopups();
-	destroyAllTrackerCharts();
-}
+const cardGestures = new Map<HTMLElement, () => void>();
 
 export function destroyChartsIn(container: HTMLElement): void {
+	for (const [card, cancel] of cardGestures) if (container.contains(card)) cancel();
 	destroyTrackerChartsIn(container);
-	if (container.querySelector('.dashboard-library-content')) destroyLibraryPopups();
-	closeAllReminderPopups();
+	disposeLibraries(container);
+	closeMenusIn(container);
+	closePopupsIn(container);
 }
 
-let docDragSource: { cardId: string; docIndex: number } | null = null;
-
-const VAULT_FILE_EXTS = new Set(['md', 'pdf', 'canvas', 'base', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'mp3', 'mp4', 'm4a', 'm4b', 'mov', 'mkv', 'avi']);
-
-function getSearchableFiles(app: App) {
-	return app.vault.getFiles()
-		.filter(f => !f.path.startsWith('.') && VAULT_FILE_EXTS.has(f.extension));
-}
+const docDrag = new CardDrag<{ cardId: string; docIndex: number }>();
 
 export function renderDashboard(
 	container: HTMLElement,
@@ -47,21 +52,38 @@ export function renderDashboard(
 	callbacks: RenderCallbacks,
 	app: App,
 	settings?: DashboardSettings,
+	positions?: Map<string, LibraryPosition>,
+	index = new MarkdownIndex(app),
 ): void {
 	container.empty();
 	container.addClass('dashboard-kanban');
 
 	for (const original of data.columns) {
 		const column = { ...original, cards: original.cards.filter(card => card.type !== 'weather') };
-		const section = renderDashboardSection(column, callbacks, app, data, settings);
+		const section = renderDashboardSection(column, callbacks, app, data, settings, positions?.get(column.name), container.ownerDocument, index);
 		container.appendChild(section);
 	}
 
 	const addColBtn = container.createDiv({ cls: 'dashboard-add-section' });
 	addColBtn.setText(t('renderer.addSection'));
 	addColBtn.setAttribute('role', 'button');
+	addColBtn.tabIndex = 0;
+	addColBtn.addEventListener('keydown', event => {
+		if (event.target !== addColBtn || !['Enter', ' '].includes(event.key)) return;
+		event.preventDefault();
+		addColBtn.click();
+	});
 	addColBtn.addEventListener('click', () => {
 		if (addColBtn.querySelector('input')) return;
+		addColBtn.removeAttribute('role');
+		addColBtn.removeAttribute('tabindex');
+		const reset = () => {
+			addColBtn.empty();
+			addColBtn.setText(t('renderer.addSection'));
+			addColBtn.setAttribute('role', 'button');
+			addColBtn.tabIndex = 0;
+			addColBtn.focus({ preventScroll: true });
+		};
 		addColBtn.empty();
 
 		let selectedType = 'projects';
@@ -70,10 +92,18 @@ export function renderDashboard(
 
 		const input = row.createEl('input', {
 			cls: 'dashboard-task-input',
-			attr: { type: 'text', placeholder: t('renderer.sectionName') },
+			attr: { type: 'text', 'aria-label': t('renderer.sectionName'), placeholder: t('renderer.sectionName') },
 		});
 
-		const typePicker = row.createDiv({ cls: 'dashboard-section-type-picker' });
+		const typePicker = row.createDiv({ cls: 'dashboard-section-type-picker',
+			attr: { role: 'group', 'aria-label': t('renderer.sectionType') } });
+		const selectType = (type: string) => {
+			selectedType = type;
+			typePicker.querySelectorAll<HTMLElement>('button').forEach(button => {
+				const active = button.dataset.type === type;
+				button.setAttribute('aria-pressed', String(active));
+			});
+		};
 		const typeOptions = [
 			{ value: 'projects', label: t('renderer.typeNotes') },
 			{ value: 'todo', label: t('renderer.typeTodo') },
@@ -84,9 +114,9 @@ export function renderDashboard(
 
 		for (const opt of typeOptions) {
 			const btn = typePicker.createEl('button', {
-				cls: 'dashboard-section-type-btn' + (opt.value === selectedType ? ' active' : ''),
+				cls: 'dashboard-section-type-btn',
 				text: opt.label,
-				attr: { 'data-type': opt.value },
+				attr: { type: 'button', 'data-type': opt.value, 'aria-pressed': String(opt.value === selectedType) },
 			});
 			btn.addEventListener('mousedown', (e) => {
 				e.preventDefault();
@@ -94,17 +124,11 @@ export function renderDashboard(
 			btn.addEventListener('click', (e) => {
 				e.preventDefault();
 				e.stopPropagation();
-				selectedType = opt.value;
-				typePicker.querySelectorAll('.dashboard-section-type-btn').forEach(b => b.removeClass('active'));
-				btn.addClass('active');
+				selectType(opt.value);
 			});
 		}
 
-		const confirmBtn = row.createEl('button', {
-			cls: 'dashboard-section-confirm-btn',
-			attr: { 'aria-label': t('common.save') },
-		});
-		setIcon(confirmBtn, 'check');
+		const confirmBtn = createIconButton(row, 'check', t('common.save'), 'dashboard-section-confirm-btn');
 		confirmBtn.addEventListener('click', (e) => {
 			e.preventDefault();
 			e.stopPropagation();
@@ -112,37 +136,36 @@ export function renderDashboard(
 		});
 
 		const finish = () => {
+			if (confirmBtn.disabled) return;
 			const name = input.value.trim();
-			input.value = '';
-			if (name) {
-				callbacks.onColumnAdd(name, selectedType);
-			}
-			addColBtn.empty();
-			addColBtn.setText(t('renderer.addSection'));
+			if (!name) return showFieldError(input, t('field.section'), row);
+			if (sectionNameTaken(data, name)) return showFieldError(input, t('sync.duplicate'), row);
+			confirmBtn.disabled = true;
+			input.readOnly = true;
+			void callbacks.onColumnAdd(name, selectedType).then(saved => {
+				confirmBtn.disabled = false;
+				input.readOnly = false;
+				if (saved && input.isConnected) reset();
+			});
 		};
 
 		input.addEventListener('input', () => {
 			const name = input.value.trim().toLowerCase();
-			if (name === 'memo') {
-				selectedType = 'memo';
-			} else if (name === 'todo') {
-				selectedType = 'todo';
-			} else {
-				return;
-			}
-			typePicker.querySelectorAll('.dashboard-section-type-btn').forEach(b => {
-				b.toggleClass('active', b.getAttribute('data-type') === selectedType);
-			});
+			if (name === 'memo' || name === 'todo') selectType(name);
 		});
 
 		input.addEventListener('keydown', (ke: KeyboardEvent) => {
+			if (ke.isComposing || ke.defaultPrevented) return;
 			if (ke.key === 'Enter') {
 				ke.preventDefault();
 				finish();
-			} else if (ke.key === 'Escape') {
-				ke.preventDefault();
-				addColBtn.empty();
-				addColBtn.setText(t('renderer.addSection'));
+			}
+		});
+		row.addEventListener('keydown', event => {
+			if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented && !confirmBtn.disabled) {
+				event.preventDefault();
+				event.stopPropagation();
+				reset();
 			}
 		});
 
@@ -150,38 +173,32 @@ export function renderDashboard(
 	});
 }
 
-function getCollapsedSections(app: App): Set<string> {
+function readSectionSet(app: App, key: string, legacy: string): Set<string> {
 	try {
-		const raw: unknown = app.loadLocalStorage(COLLAPSED_STORAGE_KEY)
-			?? window.localStorage.getItem(COLLAPSED_STORAGE_KEY)
-			?? app.loadLocalStorage(LEGACY_COLLAPSED_STORAGE_KEY)
-			?? window.localStorage.getItem(LEGACY_COLLAPSED_STORAGE_KEY);
-		if (typeof raw !== 'string' || !raw) return new Set();
-		return new Set(JSON.parse(raw) as string[]);
+		const raw = readViewPreference(app, key, legacy);
+		const values: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+		if (isStringArray(values)) return new Set(values);
 	} catch {
+		// 损坏的 JSON 只重置当前偏好。
 		return new Set();
 	}
+	return new Set();
+}
+
+function getCollapsedSections(app: App): Set<string> {
+	return readSectionSet(app, COLLAPSED_STORAGE_KEY, LEGACY_COLLAPSED_STORAGE_KEY);
 }
 
 function saveCollapsedSections(app: App, collapsed: Set<string>): void {
-	app.saveLocalStorage(COLLAPSED_STORAGE_KEY, JSON.stringify([...collapsed]));
+	saveViewPreference(app, COLLAPSED_STORAGE_KEY, JSON.stringify([...collapsed]));
 }
 
 function getShowArchivedSections(app: App): Set<string> {
-	try {
-		const raw: unknown = app.loadLocalStorage(SHOW_ARCHIVED_STORAGE_KEY)
-			?? window.localStorage.getItem(SHOW_ARCHIVED_STORAGE_KEY)
-			?? app.loadLocalStorage(LEGACY_SHOW_ARCHIVED_STORAGE_KEY)
-			?? window.localStorage.getItem(LEGACY_SHOW_ARCHIVED_STORAGE_KEY);
-		if (typeof raw !== 'string' || !raw) return new Set();
-		return new Set(JSON.parse(raw) as string[]);
-	} catch {
-		return new Set();
-	}
+	return readSectionSet(app, SHOW_ARCHIVED_STORAGE_KEY, LEGACY_SHOW_ARCHIVED_STORAGE_KEY);
 }
 
 function saveShowArchivedSections(app: App, sections: Set<string>): void {
-	app.saveLocalStorage(SHOW_ARCHIVED_STORAGE_KEY, JSON.stringify([...sections]));
+	saveViewPreference(app, SHOW_ARCHIVED_STORAGE_KEY, JSON.stringify([...sections]));
 }
 
 function renderHeatmapItem(container: HTMLElement, item: import('../core/types').HeatmapItem, columnName: string, callbacks: RenderCallbacks, app: App): void {
@@ -191,34 +208,35 @@ function renderHeatmapItem(container: HTMLElement, item: import('../core/types')
 	// Label row
 	const headerRow = el.createDiv({ cls: 'dashboard-heatmap-item-header' });
 	const titleArea = headerRow.createDiv({ cls: 'dashboard-heatmap-item-title' });
-	titleArea.createSpan({ cls: 'dashboard-heatmap-item-label', text: item.label });
-	titleArea.createSpan({ cls: 'dashboard-heatmap-item-key', text: `(${item.key})` });
+	const label = item.label.trim() || item.key;
+	titleArea.createSpan({ cls: 'dashboard-heatmap-item-label', text: label });
+	if (label.toLowerCase() !== item.key.trim().toLowerCase()) {
+		titleArea.createSpan({ cls: 'dashboard-heatmap-item-key', text: item.key });
+	}
 
 	const actions = headerRow.createDiv({ cls: 'dashboard-heatmap-item-actions' });
 
-	const editBtn = actions.createEl('button', {
-		cls: 'dashboard-heatmap-item-btn',
-		attr: { 'aria-label': t('heatmap.editItem') },
-	});
-	setIcon(editBtn, 'settings');
+	const editBtn = createIconButton(actions, 'settings', t('heatmap.editItem'), 'dashboard-heatmap-item-btn');
+	editBtn.setAttribute('aria-description', label);
 	editBtn.addEventListener('click', (e) => {
 		e.stopPropagation();
 		callbacks.onHeatmapEdit(columnName, item.id);
 	});
 
-	const deleteBtn = actions.createEl('button', {
-		cls: 'dashboard-heatmap-item-btn dashboard-heatmap-item-btn--danger',
-		attr: { 'aria-label': t('heatmap.deleteItem') },
-	});
-	setIcon(deleteBtn, 'trash-2');
+	const deleteBtn = createIconButton(actions, 'trash-2', t('heatmap.deleteItem'), 'dashboard-heatmap-item-btn dashboard-heatmap-item-btn--danger');
+	deleteBtn.setAttribute('aria-description', label);
 	deleteBtn.addEventListener('click', (e) => {
 		e.stopPropagation();
 		callbacks.onHeatmapDelete(columnName, item.id);
 	});
 
-	// Heatmap grid
+	bindTracking(el, app, item.key, item.days, true, data => drawHeatmap(el, item, data));
+}
+
+function drawHeatmap(el: HTMLElement, item: import('../core/types').HeatmapItem, data: import('../core/types').TrackerDataPoint[]): void {
+	el.querySelector('.dashboard-heatmap-item-grid')?.remove();
+	el.querySelector('.dashboard-heatmap-item-stats')?.remove();
 	const heatmapEl = el.createDiv({ cls: 'dashboard-heatmap-item-grid' });
-	const data = readAllFrontmatterTrackerData(app, item.key, item.days);
 	const validPoints = data.filter(p => p.value !== null);
 
 	if (validPoints.length === 0) {
@@ -229,7 +247,7 @@ function renderHeatmapItem(container: HTMLElement, item: import('../core/types')
 	const values = data.map(p => p.value);
 	const minVal = Math.min(...values.filter((v): v is number => v !== null));
 	const maxVal = Math.max(...values.filter((v): v is number => v !== null));
-	const accentColor = getDashboardCssColor('--db-accent') || '#6366f1';
+	const accentColor = 'var(--db-accent)';
 	const range = maxVal - minVal || 1;
 
 	const firstDate = data[0] ? new Date(data[0].date + 'T00:00:00') : new Date();
@@ -269,19 +287,21 @@ function renderHeatmapItem(container: HTMLElement, item: import('../core/types')
 				const intensity = (point.value - minVal) / range;
 				cell.setCssProps({ 'background-color': item.color || accentColor });
 				cell.setCssProps({ 'opacity': String(0.38 + intensity * 0.62) });
-				cell.title = `${point.date}: ${point.value}`;
+				cell.dataset.readingDay = point.date;
+				cell.setAttribute('aria-label', `${point.date}: ${point.value}`);
 			}
 		}
 	}
 
+	enableHeatmapNavigation(grid);
+	queueMicrotask(() => {
+		if (heatmapEl.isConnected && !heatmapEl.dataset.scrollRestored) heatmapEl.scrollLeft = heatmapEl.scrollWidth;
+	});
+
 	// Stats row
 	const statsRow = el.createDiv({ cls: 'dashboard-heatmap-item-stats' });
 	const avgValue = Number((validPoints.reduce((sum, point) => sum + (point.value ?? 0), 0) / validPoints.length).toFixed(2));
-	let streak = 0;
-	for (let i = validPoints.length - 1; i >= 0; i--) {
-		if (validPoints[i]!.value !== null) streak++;
-		else break;
-	}
+	const streak = latestStreak(data);
 	const completionRate = Math.round((validPoints.length / data.length) * 100);
 
 	const currentEl = statsRow.createSpan({ cls: 'dashboard-heatmap-item-stat' });
@@ -297,110 +317,125 @@ function renderHeatmapItem(container: HTMLElement, item: import('../core/types')
 	rateEl.createSpan({ text: t('heatmap.rate', { rate: completionRate }) });
 }
 
-export function renderDashboardSection(originalColumn: DashboardColumn, callbacks: RenderCallbacks, app: App, data?: DashboardData, settings?: DashboardSettings): HTMLElement {
+function revealClippedTitle(title: HTMLElement, key?: string): void {
+	title.addEventListener('mouseenter', () => {
+		if (title.querySelector('input')) return;
+		const text = title.getText();
+		if (key && key !== text) {
+			title.setAttribute('aria-label', text + ' · ' + key);
+		} else if (title.scrollWidth > title.clientWidth) {
+			title.setAttribute('aria-label', text);
+		} else title.removeAttribute('aria-label');
+	});
+	title.addEventListener('mouseleave', () => title.removeAttribute('aria-label'));
+}
+
+export function renderDashboardSection(originalColumn: DashboardColumn, callbacks: RenderCallbacks, app: App, data?: DashboardData, settings?: DashboardSettings, position?: LibraryPosition, doc = document, index?: MarkdownIndex): HTMLElement {
 	const column = { ...originalColumn, cards: originalColumn.cards.filter(card => card.type !== 'weather') };
-	const el = document.createElement('div');
+	const el = doc.createElement('div');
 	el.addClass('dashboard-section-row');
 	el.dataset.column = column.name;
 	const sectionType = getSectionType(column);
 	el.dataset.sectionType = sectionType;
 
-	const collapsed = getCollapsedSections(app);
-	if (collapsed.has(column.name)) {
+	const collapsed = getCollapsedSections(app).has(column.name);
+	if (collapsed) {
 		el.addClass('dashboard-section-row--collapsed');
 	}
 
 	const header = el.createDiv({ cls: 'dashboard-section-header' });
 
 	const titleWrap = header.createDiv({ cls: 'dashboard-section-title-wrap' });
-	const toggle = titleWrap.createDiv({ cls: 'dashboard-section-toggle' });
-	toggle.setAttribute('role', 'button');
-	toggle.setAttribute('aria-label', 'Toggle section');
+	const toggle = createIconButton(titleWrap, 'chevron-down',
+		t(collapsed ? 'ui.expandSection' : 'ui.collapseSection'), 'dashboard-section-toggle');
+	toggle.setAttribute('aria-expanded', String(!collapsed));
+	toggle.setAttribute('aria-description', column.name);
 	const titleEl = titleWrap.createEl('h3', { text: column.name, cls: 'dashboard-section-title' });
 
-	titleEl.addEventListener('dblclick', (e) => {
-		e.stopPropagation();
+	revealClippedTitle(titleEl);
+	editable(titleEl, () => {
+		titleEl.removeAttribute('aria-label');
 		const currentName = titleEl.getText();
 		titleEl.empty();
 		const input = titleEl.createEl('input', {
 			cls: 'dashboard-section-rename-input',
-			attr: { type: 'text', value: currentName },
+			attr: { type: 'text', 'aria-label': t('renderer.sectionName'), value: currentName },
 		});
 		input.focus();
 		input.select();
 
-		const finish = (save: boolean) => {
+		bindInlineEdit(input, save => {
 			const newName = input.value.trim();
 			if (save && newName && newName !== currentName) {
-				callbacks.onColumnRename(currentName, newName);
+				if (data && sectionNameTaken(data, newName)) {
+					showFieldError(input, t('sync.duplicate'));
+					return false;
+				}
+				return callbacks.onColumnRename(column, newName);
 			} else {
 				titleEl.empty();
 				titleEl.setText(currentName);
 			}
-		};
-
-		input.addEventListener('keydown', (ke: KeyboardEvent) => {
-			if (ke.key === 'Enter') {
-				ke.preventDefault();
-				finish(true);
-			} else if (ke.key === 'Escape') {
-				ke.preventDefault();
-				finish(false);
-			}
-		});
-
-		input.addEventListener('blur', () => {
-			finish(true);
-		});
+			return;
+		}, '.dashboard-section-title-wrap > .dashboard-section-title');
 	});
 	titleEl.setCssProps({ 'cursor': 'pointer' });
 
 	toggle.addEventListener('click', (e) => {
 		e.stopPropagation();
 		const isNowCollapsed = el.hasClass('dashboard-section-row--collapsed');
+		const sections = getCollapsedSections(app);
 		if (isNowCollapsed) {
 			el.removeClass('dashboard-section-row--collapsed');
-			collapsed.delete(column.name);
+			sections.delete(column.name);
 		} else {
 			el.addClass('dashboard-section-row--collapsed');
-			collapsed.add(column.name);
+			sections.add(column.name);
 		}
-		saveCollapsedSections(app, collapsed);
+		toggle.setAttribute('aria-expanded', String(isNowCollapsed));
+		toggle.setAttribute('aria-label', t(isNowCollapsed ? 'ui.collapseSection' : 'ui.expandSection'));
+		saveCollapsedSections(app, sections);
 	});
 
-		const headerActions = header.createDiv({ cls: 'dashboard-section-header-actions' });
+	const headerActions = header.createDiv({ cls: 'dashboard-section-header-actions' });
+	const visibleCards = column.cards.filter(card => !card.archived);
+	const hasTodoSources = sectionType === 'todo'
+		&& Boolean(column.todoSources?.monthly.enabled || column.todoSources?.daily.enabled);
+	const empty = visibleCards.length === 0 && !hasTodoSources;
+	const archivedCount = sectionType === 'todo' ? column.cards.length - visibleCards.length : 0;
+	const showArchived = archivedCount > 0 && getShowArchivedSections(app).has(column.name);
 
 	if (sectionType === 'todo') {
-		const sourcesBtn = headerActions.createEl('button', { cls: 'dashboard-section-add-btn dashboard-source-configure', attr: { 'aria-label': t('source.configure') } });
-		setIcon(sourcesBtn, 'settings');
+		const sourcesBtn = createIconButton(headerActions, 'settings', t('source.configure'), 'dashboard-section-add-btn dashboard-source-configure');
 		sourcesBtn.addEventListener('click', () => callbacks.onTodoSourcesConfigure(column.name));
-		const templateBtn = headerActions.createEl('button', {
-			cls: 'dashboard-section-add-btn',
-			attr: { 'aria-label': t('template.addFromTemplate') },
-		});
-		setIcon(templateBtn, 'layout-template');
+		const templateBtn = createIconButton(headerActions, 'layout-template', t('template.addFromTemplate'), 'dashboard-section-add-btn');
 		templateBtn.addEventListener('click', () => callbacks.onAddFromTemplate(column.name));
 
-		const archivedCount = column.cards.filter(card => card.archived).length;
 		if (archivedCount > 0) {
-			const showArchived = getShowArchivedSections(app);
-			const isShowingArchived = showArchived.has(column.name);
-			const archiveToggleBtn = headerActions.createEl('button', {
-				cls: `dashboard-section-add-btn dashboard-section-archive-toggle${isShowingArchived ? ' dashboard-section-archive-toggle--active' : ''}`,
-				attr: { 'aria-label': isShowingArchived ? t('renderer.hideArchived') : t('renderer.showArchived') },
-			});
-			setIcon(archiveToggleBtn, isShowingArchived ? 'archive-x' : 'archive');
-			archiveToggleBtn.createSpan({ cls: 'dashboard-section-archive-count', text: String(archivedCount) });
-			archiveToggleBtn.addEventListener('click', (e) => {
-				e.stopPropagation();
-				if (!data) return;
-				if (isShowingArchived) {
-					showArchived.delete(column.name);
+			const archiveToggle = createIconButton(headerActions, 'archive', t('renderer.showArchived'), 'dashboard-section-add-btn dashboard-section-archive-toggle');
+			const updateToggle = (expanded: boolean) => {
+				archiveToggle.setAttribute('aria-expanded', String(expanded));
+				archiveToggle.setAttribute('aria-label', t(expanded ? 'renderer.hideArchived' : 'renderer.showArchived'));
+				archiveToggle.toggleClass('dashboard-section-archive-toggle--active', expanded);
+				archiveToggle.empty();
+				setIcon(archiveToggle, expanded ? 'archive-x' : 'archive');
+				archiveToggle.createSpan({ cls: 'dashboard-section-archive-count', text: String(archivedCount) });
+			};
+			updateToggle(showArchived);
+			archiveToggle.addEventListener('click', event => {
+				event.stopPropagation();
+				const shown = getShowArchivedSections(app);
+				const panel = el.querySelector('.dashboard-archive-panel');
+				if (panel) {
+					shown.delete(column.name);
+					panel.remove();
 				} else {
-					showArchived.add(column.name);
+					shown.add(column.name);
+					renderArchivedTodoList(el, column, callbacks);
 				}
-				saveShowArchivedSections(app, showArchived);
-				renderDashboard(el.parentElement as HTMLElement, data, callbacks, app, settings);
+				saveShowArchivedSections(app, shown);
+				updateToggle(!panel);
+				el.toggleClass('dashboard-section-row--empty', !!panel && empty);
 			});
 		}
 	}
@@ -409,20 +444,12 @@ export function renderDashboardSection(originalColumn: DashboardColumn, callback
 	// Heatmap section: render heatmap items instead of cards
 	if (sectionType === 'heatmap') {
 		const isRowLayout = column.heatmapLayout === 'row';
-		const layoutBtn = headerActions.createEl('button', {
-			cls: 'dashboard-section-add-btn',
-			attr: { 'aria-label': isRowLayout ? t('heatmap.layoutColumn') : t('heatmap.layoutRow') },
-		});
-		setIcon(layoutBtn, isRowLayout ? 'list' : 'columns-3');
+		const layoutBtn = createIconButton(headerActions, isRowLayout ? 'list' : 'columns-3', isRowLayout ? t('heatmap.layoutColumn') : t('heatmap.layoutRow'), 'dashboard-section-add-btn');
 		layoutBtn.addEventListener('click', () => {
 			callbacks.onHeatmapLayoutToggle(column.name);
 		});
 
-		const addHeatmapBtn = headerActions.createEl('button', {
-			cls: 'dashboard-section-add-btn',
-			attr: { 'aria-label': t('heatmap.addItem') },
-		});
-		setIcon(addHeatmapBtn, 'plus');
+		const addHeatmapBtn = createIconButton(headerActions, 'plus', t('heatmap.addItem'), 'dashboard-section-add-btn');
 		addHeatmapBtn.addEventListener('click', () => {
 			callbacks.onHeatmapAdd(column.name);
 		});
@@ -439,58 +466,27 @@ export function renderDashboardSection(originalColumn: DashboardColumn, callback
 	}
 
 	if (sectionType === 'library') {
-		const configBtn = headerActions.createEl('button', {
-			cls: 'dashboard-section-add-btn',
-			attr: { 'aria-label': t('library.configure') },
-		});
-		setIcon(configBtn, 'settings');
-		configBtn.addEventListener('click', () => {
-			const event = new CustomEvent('dashboard-library-config', { detail: { columnName: column.name }, bubbles: true });
-			el.dispatchEvent(event);
-		});
-
 		renderLibrarySection(el, column, app, (config) => {
 			callbacks.onLibraryConfigChange(column.name, config);
-		});
+		}, position, index);
 		return el;
 	}
 
-	const addCardBtn = headerActions.createEl('button', {
-		cls: 'dashboard-section-add-btn',
-		attr: { 'aria-label': t('renderer.addCardTo', { column: column.name }) },
-	});
-	setIcon(addCardBtn, 'plus');
-	addCardBtn.addEventListener('click', () => callbacks.onCardAdd(column.name));
+	const addCardBtn = createIconButton(headerActions, 'plus', t('renderer.addCardTo'), 'dashboard-section-add-btn');
+	addCardBtn.addEventListener('click', handleAsync(async () => callbacks.onCardAdd(column.name)));
 
 	const cardsContainer = el.createDiv({ cls: 'dashboard-section-cards' });
 	if (sectionType === 'todo') callbacks.onTodoSourcesMount(cardsContainer, column);
 
-	const visibleCards = column.cards.filter(card => !card.archived);
 	for (const card of visibleCards) {
-		try {
-			const cardEl = renderCard(
-				card,
-				column.name,
-				sectionType,
-				callbacks,
-				app,
-				data,
-				settings,
-				sectionType === 'memo' && visibleCards.length > 1,
-			);
-			cardsContainer.appendChild(cardEl);
-		} catch (err) {
-			console.error('[Dashboard] renderCard error:', card.id, card.type, err);
-		}
+		cardsContainer.appendChild(renderCard(card, column.name, sectionType, callbacks, app, data,
+			settings, sectionType === 'memo' && visibleCards.length > 1, doc));
 	}
 
-	const showArchived = sectionType === 'todo' && getShowArchivedSections(app).has(column.name);
 	if (showArchived) {
 		renderArchivedTodoList(el, column, callbacks);
 	}
-	const hasTodoSources = sectionType === 'todo'
-		&& Boolean(column.todoSources?.monthly.enabled || column.todoSources?.daily.enabled);
-	if (visibleCards.length === 0 && !hasTodoSources && !showArchived) {
+	if (empty && !showArchived) {
 		el.addClass('dashboard-section-row--empty');
 	}
 
@@ -504,9 +500,7 @@ function renderArchivedTodoList(container: HTMLElement, column: DashboardColumn,
 	if (archivedCards.length === 0) return;
 
 	const archivePanel = container.createDiv({ cls: 'dashboard-archive-panel' });
-	const header = archivePanel.createDiv({ cls: 'dashboard-archive-panel-header' });
-	header.createDiv({ cls: 'dashboard-archive-panel-title', text: t('renderer.archivedCards') });
-	header.createDiv({ cls: 'dashboard-archive-panel-count', text: String(archivedCards.length) });
+	archivePanel.createDiv({ cls: 'dashboard-archive-panel-title', text: t('renderer.archivedCards') });
 
 	const list = archivePanel.createDiv({ cls: 'dashboard-archive-list' });
 	for (const card of archivedCards) {
@@ -520,21 +514,13 @@ function renderArchivedTodoList(container: HTMLElement, column: DashboardColumn,
 		}
 
 		const actions = row.createDiv({ cls: 'dashboard-archive-row-actions' });
-		const restoreBtn = actions.createEl('button', {
-			cls: 'dashboard-card-btn dashboard-card-btn--restore',
-			attr: { 'aria-label': t('renderer.restoreCard') },
-		});
-		setIcon(restoreBtn, 'undo-2');
+		const restoreBtn = createIconButton(actions, 'undo-2', t('renderer.restoreCard'), 'dashboard-card-btn dashboard-card-btn--restore');
 		restoreBtn.addEventListener('click', (e) => {
 			e.stopPropagation();
 			callbacks.onCardRestore(card.id);
 		});
 
-		const deleteBtn = actions.createEl('button', {
-			cls: 'dashboard-card-btn dashboard-card-btn--danger',
-			attr: { 'aria-label': t('renderer.deleteCard') },
-		});
-		setIcon(deleteBtn, 'trash-2');
+		const deleteBtn = createIconButton(actions, 'trash-2', t('renderer.deleteCard'), 'dashboard-card-btn dashboard-card-btn--danger');
 		deleteBtn.addEventListener('click', (e) => {
 			e.stopPropagation();
 			callbacks.onCardDelete(card.id);
@@ -555,7 +541,8 @@ function attachMemoCardReorder(
 	let lastClientY = 0;
 	let autoScrollDirection = 0;
 	let autoScrollFrame: number | null = null;
-	const indicator = document.createElement('div');
+	const win = cardEl.ownerDocument.defaultView ?? window;
+	const indicator = cardEl.ownerDocument.createElement('div');
 	indicator.addClass('dashboard-card-drop-indicator');
 
 	const clearDropTarget = () => {
@@ -605,7 +592,7 @@ function attachMemoCardReorder(
 	const stopAutoScroll = () => {
 		autoScrollDirection = 0;
 		if (autoScrollFrame !== null) {
-			cancelAnimationFrame(autoScrollFrame);
+			win.cancelAnimationFrame(autoScrollFrame);
 			autoScrollFrame = null;
 		}
 	};
@@ -620,7 +607,7 @@ function attachMemoCardReorder(
 			autoScrollDirection = 0;
 			return;
 		}
-		autoScrollFrame = requestAnimationFrame(autoScroll);
+		autoScrollFrame = win.requestAnimationFrame(autoScroll);
 	};
 
 	const updateAutoScroll = (clientX: number) => {
@@ -631,7 +618,7 @@ function attachMemoCardReorder(
 		if (direction === autoScrollDirection) return;
 		stopAutoScroll();
 		autoScrollDirection = direction;
-		if (direction !== 0) autoScrollFrame = requestAnimationFrame(autoScroll);
+		if (direction !== 0) autoScrollFrame = win.requestAnimationFrame(autoScroll);
 	};
 
 	const finish = (commit: boolean) => {
@@ -639,6 +626,7 @@ function attachMemoCardReorder(
 		const pointerId = activePointerId;
 		const target = dropTarget;
 		activePointerId = null;
+		cardGestures.delete(cardEl);
 		stopAutoScroll();
 		clearDropTarget();
 		cardEl.removeClass('dashboard-card--dragging');
@@ -655,10 +643,13 @@ function attachMemoCardReorder(
 	handle.addEventListener('pointerdown', (event) => {
 		if (activePointerId !== null || (event.pointerType === 'mouse' && event.button !== 0)) return;
 		const parent = cardEl.parentElement;
-		if (!(parent instanceof HTMLElement) || !parent.hasClass('dashboard-section-cards')) return;
+		if (!parent || !parent.hasClass('dashboard-section-cards')) return;
 		event.preventDefault();
 		event.stopPropagation();
 		cardsContainer = parent;
+		handle.focus({ preventScroll: true });
+		cardGestures.get(cardEl)?.();
+		cardGestures.set(cardEl, () => finish(false));
 		activePointerId = event.pointerId;
 		lastClientX = event.clientX;
 		lastClientY = event.clientY;
@@ -691,38 +682,60 @@ function attachMemoCardReorder(
 		event.preventDefault();
 		event.stopPropagation();
 	});
+	handle.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight');
 	handle.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape' && activePointerId !== null) {
+			event.preventDefault();
+			event.stopPropagation();
+			finish(false);
+			return;
+		}
 		if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
 		const sibling = event.key === 'ArrowLeft' ? cardEl.previousElementSibling : cardEl.nextElementSibling;
-		if (!(sibling instanceof HTMLElement) || !sibling.hasClass('dashboard-card') || !sibling.dataset.cardId) return;
+		if (!(sibling instanceof win.HTMLElement) || !sibling.hasClass('dashboard-card') || !sibling.dataset.cardId) return;
 		event.preventDefault();
 		event.stopPropagation();
+		const root = cardEl.closest('.reman-workspace-root');
 		callbacks.onCardReorder(
 			columnName,
 			cardEl.dataset.cardId!,
 			sibling.dataset.cardId,
 			event.key === 'ArrowLeft' ? 'before' : 'after',
 		);
+		Array.from(root?.querySelectorAll<HTMLElement>('.dashboard-card') ?? [])
+			.find(el => el.dataset.cardId === cardEl.dataset.cardId)
+			?.querySelector<HTMLElement>('.dashboard-card-reorder-handle')?.focus();
 	});
 }
 
-function renderCard(
-	card: DashboardCard,
-	columnName: string,
-	sectionType: string,
-	callbacks: RenderCallbacks,
-	app: App,
-	data?: DashboardData,
-	settings?: DashboardSettings,
-	canReorder = false,
-): HTMLElement {
-	const el = document.createElement('div');
+export function renderCard(card: DashboardCard, columnName: string, sectionType: string, callbacks: RenderCallbacks,
+	app: App, data?: DashboardData, settings?: DashboardSettings, canReorder = false, doc = document): HTMLElement {
+	const el = doc.createElement('div');
+	try {
+		return buildCard(el, card, columnName, sectionType, callbacks, app, data, settings, canReorder);
+	} catch {
+		destroyChartsIn(el);
+		const fallback = doc.createElement('div');
+		fallback.addClass('dashboard-card', 'dashboard-card--error');
+		fallback.dataset.cardId = card.id;
+		fallback.createDiv({ cls: 'dashboard-field-error', text: t('renderer.cardFailed'), attr: { role: 'alert' } });
+		const retry = fallback.createEl('button', { text: t('renderer.retry'), attr: { type: 'button' } });
+		retry.addEventListener('click', () => {
+			const replacement = renderCard(card, columnName, sectionType, callbacks, app, data, settings, canReorder, doc);
+			fallback.replaceWith(replacement);
+			replacement.querySelector<HTMLElement>('button:not(:disabled), [tabindex="0"]')?.focus({ preventScroll: true });
+		});
+		return fallback;
+	}
+}
+
+function buildCard(el: HTMLElement, card: DashboardCard, columnName: string, sectionType: string, callbacks: RenderCallbacks,
+	app: App, data?: DashboardData, settings?: DashboardSettings, canReorder = false): HTMLElement {
 	el.addClass('dashboard-card', `dashboard-card--${card.type}`);
 	el.dataset.cardId = card.id;
 	el.dataset.cardType = card.type;
 	if (card.archived) el.dataset.archived = 'true';
 	el.setAttribute('role', 'article');
-	el.setAttribute('aria-label', card.title);
 
 	if (card.color) {
 		el.dataset.hasColor = 'true';
@@ -735,6 +748,10 @@ function renderCard(
 	const isWidget = isTracker;
 	const isProjectLike = !isMemo && !isTask && !isWidget;
 	const isDashboardSection = sectionType === 'dashboard';
+	if (!isWidget && !card.archived && card.type !== 'weather') {
+		const kind = isTask ? 'todo' : isMemo ? 'memo' : 'project';
+		bindFileDrop(el, app, paths => callbacks.onFileDrop(card, kind, paths));
+	}
 	const showCover = isProjectLike && !isDashboardSection && Boolean(card.coverImage.trim());
 
 	if (showCover) {
@@ -753,68 +770,40 @@ function renderCard(
 
 	const header = el.createDiv({ cls: 'dashboard-card-header' });
 
-	// Mobile: tap header to toggle card action buttons
-	header.addEventListener('touchstart', () => {
-		const wasActive = header.hasClass('dashboard-card-header--touched');
-		document.querySelectorAll('.dashboard-card-header--touched').forEach(el => {
-			el.removeClass('dashboard-card-header--touched');
-		});
-		if (!wasActive) {
-			header.addClass('dashboard-card-header--touched');
-		}
-	}, { passive: true });
-
 	if (canReorder) {
-		const reorderHandle = header.createEl('button', {
-			cls: 'dashboard-card-reorder-handle',
-			attr: {
-				'aria-label': t('renderer.reorderCard'),
-				'title': t('renderer.reorderCard'),
-				'type': 'button',
-			},
-		});
-		setIcon(reorderHandle, 'grip-vertical');
+		const reorderHandle = createIconButton(header, 'grip-vertical', t('renderer.reorderCard'), 'dashboard-card-reorder-handle');
 		attachMemoCardReorder(reorderHandle, el, columnName, callbacks);
 	}
 
 	const titleEl = header.createEl('h4', { text: card.title, cls: 'dashboard-card-title' });
 
+	titleEl.id = 'db-card-' + crypto.randomUUID();
+	el.setAttribute('aria-labelledby', titleEl.id);
+
 	const skipEditBtn = isMemo || isTask || (isWidget && isDashboardSection);
 
-	titleEl.addEventListener('dblclick', (e) => {
-		e.stopPropagation();
+	revealClippedTitle(titleEl, card.trackerConfig?.key);
+	editable(titleEl, () => {
+		titleEl.removeAttribute('aria-label');
 		const currentTitle = titleEl.getText();
 		titleEl.empty();
 		const input = titleEl.createEl('input', {
 			cls: 'dashboard-title-edit-input',
-			attr: { type: 'text', value: currentTitle },
+			attr: { type: 'text', 'aria-label': t('cardEdit.titleLabel'), value: currentTitle },
 		});
 		input.focus();
 		input.select();
 
-		const finish = (save: boolean) => {
+		bindInlineEdit(input, save => {
 			const newTitle = input.value.trim();
 			if (save && newTitle && newTitle !== currentTitle) {
-				callbacks.onCardTitleEdit(card.id, newTitle);
+				return callbacks.onCardTitleEdit(card, newTitle);
 			} else {
 				titleEl.empty();
 				titleEl.setText(currentTitle);
 			}
-		};
-
-		input.addEventListener('keydown', (ke: KeyboardEvent) => {
-			if (ke.key === 'Enter') {
-				ke.preventDefault();
-				finish(true);
-			} else if (ke.key === 'Escape') {
-				ke.preventDefault();
-				finish(false);
-			}
-		});
-
-		input.addEventListener('blur', () => {
-			finish(true);
-		});
+			return;
+		}, '.dashboard-card-title');
 	});
 	titleEl.setCssProps({ 'cursor': 'pointer' });
 
@@ -835,7 +824,7 @@ function renderCard(
 		// Size selector button for dashboard widgets only
 		const sizeBtn = actions.createEl('button', {
 			cls: 'dashboard-card-btn dashboard-card-btn--size',
-			attr: { 'aria-label': 'Card size' },
+			attr: { 'aria-label': t('ui.cardSize') },
 		});
 		sizeBtn.setText(t('widget.size' + currentSize));
 		sizeBtn.addEventListener('click', (e) => {
@@ -847,85 +836,32 @@ function renderCard(
 		});
 	}
 
-	if (isMemo && (card.type === 'generic' || card.type === 'note') || isWidget) {
-		const colorBtn = actions.createEl('button', {
-			cls: 'dashboard-card-btn dashboard-card-btn--color',
-			attr: { 'aria-label': t('renderer.setMemoColor') },
-		});
-		setIcon(colorBtn, 'palette');
-		if (card.color) {
-			colorBtn.setCssProps({ 'color': card.color });
+	const more = createIconButton(actions, 'ellipsis', t('actions.more'), 'dashboard-card-btn dashboard-card-more');
+	const color = () => {
+		actions.querySelector('input[type=color]')?.remove();
+		const input = actions.createEl('input', { type: 'color' });
+		input.hidden = true;
+		input.value = card.color || '#f59e0b';
+		input.onchange = () => {
+			if (input.value !== card.color) callbacks.onMemoColorChange(card, input.value);
+			input.remove();
+		};
+		input.oncancel = () => input.remove();
+		input.click();
+	};
+	bindActionMenu(more, () => {
+		const commands = [];
+		if (isMemo && (card.type === 'generic' || card.type === 'note') || isWidget) {
+			commands.push({ label: t('renderer.setMemoColor'), run: color });
 		}
-		colorBtn.addEventListener('click', (e) => {
-			e.stopPropagation();
-			const input = document.createElement('input');
-			input.type = 'color';
-			input.value = card.color || '#f59e0b';
-			input.setCssProps({ 'position': 'absolute' });
-			input.setCssProps({ 'opacity': '0' });
-			input.setCssProps({ 'width': '0' });
-			input.setCssProps({ 'height': '0' });
-			document.body.appendChild(input);
-			input.addEventListener('input', () => {
-				callbacks.onMemoColorChange(card, input.value);
-			});
-			input.addEventListener('change', () => {
-				if (input.value) {
-					callbacks.onMemoColorChange(card, input.value);
-				}
-				input.remove();
-			});
-			input.addEventListener('blur', () => {
-				input.remove();
-			});
-			input.click();
-		});
-	}
-
-	if (!skipEditBtn) {
-		const editBtn = actions.createEl('button', {
-			cls: 'dashboard-card-btn',
-			attr: { 'aria-label': t('renderer.editCard') },
-		});
-		setIcon(editBtn, 'pencil');
-		editBtn.addEventListener('click', (e) => {
-			e.stopPropagation();
-			callbacks.onCardEdit(card);
-		});
-	}
-
-	if (isTask && !card.archived) {
-		const archiveBtn = actions.createEl('button', {
-			cls: 'dashboard-card-btn',
-			attr: { 'aria-label': t('renderer.archiveCard') },
-		});
-		setIcon(archiveBtn, 'archive');
-		archiveBtn.addEventListener('click', (e) => {
-			e.stopPropagation();
-			callbacks.onCardArchive(card.id);
-		});
-	}
-
-	if (isTask && card.archived) {
-		const restoreBtn = actions.createEl('button', {
-			cls: 'dashboard-card-btn dashboard-card-btn--restore',
-			attr: { 'aria-label': t('renderer.restoreCard') },
-		});
-		setIcon(restoreBtn, 'undo-2');
-		restoreBtn.addEventListener('click', (e) => {
-			e.stopPropagation();
-			callbacks.onCardRestore(card.id);
-		});
-	}
-
-	const deleteBtn = actions.createEl('button', {
-		cls: 'dashboard-card-btn dashboard-card-btn--danger',
-		attr: { 'aria-label': t('renderer.deleteCard') },
-	});
-	setIcon(deleteBtn, 'trash-2');
-	deleteBtn.addEventListener('click', (e) => {
-		e.stopPropagation();
-		callbacks.onCardDelete(card.id);
+		if (!skipEditBtn) commands.push({ label: t('renderer.editCard'), run: () => callbacks.onCardEdit(card) });
+		if (isTask) commands.push({ label: t('renderer.archiveCard'), run: () => callbacks.onCardArchive(card.id) });
+		const widths = isWidget ? [] : [0, isMemo ? 160 : 200, 300, 400, 500].map(width => ({
+			label: width ? t('actions.width', { n: width }) : t('actions.auto'),
+			checked: (card.width || 0) === width,
+			run: () => { if (card.width !== width) callbacks.onCardWidthChange(card.id, width); },
+		}));
+		return [commands, widths, [{ label: t('renderer.deleteCard'), run: () => callbacks.onCardDelete(card.id) }]];
 	});
 
 	const body = el.createDiv({ cls: 'dashboard-card-body' });
@@ -933,6 +869,7 @@ function renderCard(
 	// When this is a project-like card, allow dropping docs onto the card body
 	if (isProjectLike) {
 		body.addEventListener('dragover', (e) => {
+			const docDragSource = docDrag.get(e);
 			if (!docDragSource) return;
 			if (docDragSource.cardId === card.id) return;
 			e.preventDefault();
@@ -948,12 +885,11 @@ function renderCard(
 
 		body.addEventListener('drop', (e) => {
 			body.removeClass('dashboard-card-body--doc-drop');
+			const docDragSource = docDrag.get(e);
 			if (!docDragSource) return;
 			if (docDragSource.cardId === card.id) return;
 			if (e.defaultPrevented) return;
 			e.preventDefault();
-			const parseDocPaths = (b: string): string[] =>
-				b.split('\n').map(l => l.trim()).filter(l => l.startsWith('[[') && l.endsWith(']]')).map(l => l.slice(2, -2));
 			const destIndex = parseDocPaths(card.body).length;
 			callbacks.onDocMoveToCard(docDragSource.cardId, docDragSource.docIndex, card.id, destIndex);
 		});
@@ -966,23 +902,14 @@ function renderCard(
 		due.createSpan({ text: card.dueDate });
 	}
 
-	if (isMemo) {
-		if (card.width > 0) {
-			const w = Math.max(200, Math.min(600, card.width));
-			el.setCssProps({ 'flex': `0 0 ${w}px` });
-			el.setCssProps({ 'min-width': `${w}px` });
-			el.setCssProps({ 'max-width': `${w}px` });
-		}
-	}
-
 	// Dashboard grid layout for widget cards (styles only, button already created above)
 	if (isWidget && isDashboardSection) {
 		// grid styles already set above when creating the size button
 	} else if (isMemo || isTask || isProjectLike) {
-		const minW = 200;
+		const minW = isMemo ? 160 : 200;
 		const maxW = 600;
-		if (!isMemo && card.width > 0) {
-			const w = Math.max(minW, Math.min(500, card.width));
+		if (card.width > 0) {
+			const w = Math.max(minW, Math.min(isMemo ? maxW : 500, card.width));
 			el.setCssProps({ 'flex': `0 0 ${w}px` });
 			el.setCssProps({ 'min-width': `${w}px` });
 			el.setCssProps({ 'max-width': `${w}px` });
@@ -993,6 +920,8 @@ function renderCard(
 			e.stopPropagation();
 			const startX = e.clientX;
 			const startWidth = el.offsetWidth;
+			cardGestures.get(el)?.();
+			const doc = el.ownerDocument;
 			el.addClass('dashboard-card--resizing');
 
 			const onMove = (ev: MouseEvent) => {
@@ -1003,18 +932,23 @@ function renderCard(
 				el.setCssProps({ 'max-width': `${newWidth}px` });
 			};
 
-			const onUp = (ev: MouseEvent) => {
-				document.removeEventListener('mousemove', onMove);
-				document.removeEventListener('mouseup', onUp);
+			const cancel = () => {
+				doc.removeEventListener('mousemove', onMove);
+				doc.removeEventListener('mouseup', onUp);
+				cardGestures.delete(el);
 				el.removeClass('dashboard-card--resizing');
+			};
+			const onUp = (ev: MouseEvent) => {
+				cancel();
 				const finalWidth = Math.max(minW, Math.min(maxW, startWidth + (ev.clientX - startX)));
 				if (finalWidth !== card.width) {
 					callbacks.onCardWidthChange(card.id, finalWidth);
 				}
 			};
 
-			document.addEventListener('mousemove', onMove);
-			document.addEventListener('mouseup', onUp);
+			cardGestures.set(el, cancel);
+			doc.addEventListener('mousemove', onMove);
+			doc.addEventListener('mouseup', onUp);
 		});
 	}
 
@@ -1050,11 +984,6 @@ function renderCardBody(container: HTMLElement, card: DashboardCard, columnName:
 }
 
 function renderProjectBody(container: HTMLElement, card: DashboardCard, callbacks: RenderCallbacks, app: App): void {
-		const parseDocPaths = (body: string): string[] =>
-			body.split('\n')
-				.map(line => line.trim())
-				.filter(line => line.startsWith('[[') && line.endsWith(']]'))
-				.map(line => line.slice(2, -2));
 
 		const docPaths = parseDocPaths(card.body);
 
@@ -1063,6 +992,7 @@ function renderProjectBody(container: HTMLElement, card: DashboardCard, callback
 
 		// Empty list drop target so docs can be dragged in
 		docList.addEventListener('dragover', (e) => {
+			const docDragSource = docDrag.get(e);
 			if (!docDragSource) return;
 			if (docDragSource.cardId === card.id) return;
 			e.preventDefault();
@@ -1079,6 +1009,7 @@ function renderProjectBody(container: HTMLElement, card: DashboardCard, callback
 		docList.addEventListener('drop', (e) => {
 			e.preventDefault();
 			docList.removeClass('dashboard-project-docs--drop-target');
+			const docDragSource = docDrag.get(e);
 			if (!docDragSource) return;
 			if (docDragSource.cardId === card.id) return;
 			const destIndex = docPaths.length;
@@ -1088,46 +1019,43 @@ function renderProjectBody(container: HTMLElement, card: DashboardCard, callback
 		if (docPaths.length > 0) {
 
 			docPaths.forEach((docPath, idx) => {
-				const file = app.vault.getFileByPath(docPath);
 				const docItem = docList.createDiv({ cls: 'dashboard-project-doc-item' });
 				docItem.setAttribute('draggable', 'true');
 				docItem.dataset.docIndex = String(idx);
-				docItem.createSpan({ text: file?.basename ?? docPath.split('/').pop() ?? docPath, cls: 'dashboard-project-doc-name' });
+				docItem.dataset.docPath = docPath;
+				const docName = docItem.createSpan({ text: linkedLabel(docPath, docPaths), cls: 'dashboard-project-doc-name' });
+				keyboardAction(docName, 'link');
 
-				const removeBtn = docItem.createEl('button', {
-					cls: 'dashboard-project-doc-remove',
-					attr: { 'aria-label': t('renderer.removeDoc') },
-				});
-				setIcon(removeBtn, 'x');
+				const removeBtn = createIconButton(docItem, 'x', t('actions.unlink'), 'dashboard-project-doc-remove');
 				removeBtn.addEventListener('click', handleAsync(async (e: MouseEvent) => {
 					e.stopPropagation();
 					const currentPaths = parseDocPaths(card.body);
 					const newPaths = currentPaths.filter((_, i) => i !== idx);
-					const confirmed = await showConfirmDialog(app, {
-						title: t('common.confirmDelete'),
-						message: t('common.confirmDeleteMessage'),
+					await showConfirmDialog(app, {
+						source: docItem,
+						title: t('actions.unlink'), confirmText: t('actions.unlink'), danger: false,
+						message: t('actions.unlinkDoc', { name: docPath }),
+						commit: () => callbacks.onProjectDocsUpdate(card, newPaths),
 					});
-					if (!confirmed) return;
-					callbacks.onProjectDocsUpdate(card, newPaths);
 				}));
 
 				docItem.addEventListener('click', (e) => {
 					if ((e.target as HTMLElement).tagName === 'BUTTON') return;
-					const f = app.vault.getFileByPath(docPath);
-					if (f) {
-						void app.workspace.getLeaf(false).openFile(f);
-					} else {
-						const basename = docPath.split('/').pop()?.replace(/\.md$/, '') ?? '';
-						if (basename) {
-							const found = getSearchableFiles(app).find(mf => mf.basename === basename);
-							if (found) void app.workspace.getLeaf(false).openFile(found);
-						}
-					}
+					void openLinkedFile(app, docPath, docName);
+				});
+
+				addReorderHandle(docItem, {
+					list: '.dashboard-project-docs', row: '.dashboard-project-doc-item',
+					removeLabel: t('actions.unlink'), remove: () => removeBtn.click(),
+					move: (to, id) => {
+						if (id && id !== card.id) callbacks.onDocMoveToCard(card.id, idx, id, to);
+						else callbacks.onProjectDocsReorder(card.id, idx, to);
+					},
 				});
 
 				docItem.addEventListener('dragstart', (e) => {
 					e.stopPropagation();
-					docDragSource = { cardId: card.id, docIndex: idx };
+					docDrag.start(docItem, { cardId: card.id, docIndex: idx });
 					docItem.addClass('dashboard-task-item--dragging');
 					if (e.dataTransfer) {
 						e.dataTransfer.effectAllowed = 'move';
@@ -1137,21 +1065,22 @@ function renderProjectBody(container: HTMLElement, card: DashboardCard, callback
 
 				docItem.addEventListener('dragend', () => {
 					docItem.removeClass('dashboard-task-item--dragging');
-					document.querySelectorAll('.dashboard-task-item--drag-over').forEach(el => {
+					docItem.closest('.reman-workspace-root')?.querySelectorAll('.dashboard-task-item--drag-over').forEach(el => {
 						(el as HTMLElement).removeClass('dashboard-task-item--drag-over');
 					});
-					docDragSource = null;
+					docDrag.end(docItem);
 				});
 
 				docItem.addEventListener('dragover', (e) => {
 					e.preventDefault();
 					e.stopPropagation();
+					const docDragSource = docDrag.get(e);
 					if (!docDragSource) return;
 					if (docDragSource.cardId === card.id && docDragSource.docIndex === idx) return;
 					if (e.dataTransfer) {
 						e.dataTransfer.dropEffect = 'move';
 					}
-					document.querySelectorAll('.dashboard-task-item--drag-over').forEach(el => {
+					docItem.closest('.reman-workspace-root')?.querySelectorAll('.dashboard-task-item--drag-over').forEach(el => {
 						(el as HTMLElement).removeClass('dashboard-task-item--drag-over');
 					});
 					docItem.addClass('dashboard-task-item--drag-over');
@@ -1165,6 +1094,7 @@ function renderProjectBody(container: HTMLElement, card: DashboardCard, callback
 					e.preventDefault();
 					e.stopPropagation();
 					docItem.removeClass('dashboard-task-item--drag-over');
+					const docDragSource = docDrag.get(e);
 					if (!docDragSource) return;
 					if (docDragSource.cardId === card.id && docDragSource.docIndex === idx) return;
 
@@ -1180,37 +1110,28 @@ function renderProjectBody(container: HTMLElement, card: DashboardCard, callback
 		const addDocRow = container.createDiv({ cls: 'dashboard-project-add-doc' });
 		const docInput = addDocRow.createEl('input', {
 			cls: 'dashboard-task-input',
-			attr: { type: 'text', placeholder: t('renderer.addDocument') },
+			attr: { type: 'text', 'aria-label': t('ui.addDoc'), placeholder: t('renderer.addDocument') },
 		});
 
 		const docResults = addDocRow.createDiv({ cls: 'dashboard-project-doc-results' });
 
-		docInput.addEventListener('input', () => {
-			docResults.empty();
-			const q = docInput.value.toLowerCase().trim();
-			if (!q) return;
-
-			const currentPaths = parseDocPaths(card.body);
-			const files = getSearchableFiles(app)
-				.filter(f => !f.path.startsWith('.'))
-				.filter(f => f.path.toLowerCase().includes(q) || f.basename.toLowerCase().includes(q))
-				.filter(f => !currentPaths.includes(f.path))
-				.slice(0, 50);
-
+		const results = resultKeys(docInput, docResults, '.dashboard-project-doc-result', { inline: true, onQuery: () => {
+			if (!docInput.value.trim()) return;
+			const files = searchFiles(app.vault.getFiles(), docInput.value, 50, new Set(parseDocPaths(card.body)));
+			if (!files.length) docResults.createDiv({ text: t('search.empty'), attr: { role: 'status' } });
 			for (const file of files) {
 				const item = docResults.createDiv({ cls: 'dashboard-project-doc-result' });
-				item.setText(file.basename);
+				item.createDiv({ text: file.basename });
+				item.createEl('small', { text: file.path });
 				item.addEventListener('click', () => {
-					const latestPaths = parseDocPaths(card.body);
-					const newPaths = [...latestPaths, file.path];
-					callbacks.onProjectDocsUpdate(card, newPaths);
+					const paths = parseDocPaths(card.body);
+					if (!app.vault.getFileByPath(file.path) || paths.includes(file.path)) return;
+					results.close();
+					void callbacks.onProjectDocsUpdate(card, [...paths, file.path]);
 				});
 			}
-		});
-
-		docInput.addEventListener('blur', () => {
-			setTimeout(() => docResults.empty(), 200);
-		});
+		} });
+		docInput.addEventListener('focus', results.query);
 	}
 
 function getSectionType(column: DashboardColumn): string {

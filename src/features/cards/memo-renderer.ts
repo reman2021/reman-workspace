@@ -1,3 +1,6 @@
+import { handleAsync } from '../../utils/async';
+import { isEditing, rememberControl, trackInlineEdit } from '../../ui/inline-edit';
+import { keyboardAction } from '../../ui/keyboard';
 import type { App } from 'obsidian';
 import type { DashboardCard, RenderCallbacks } from '../../core/types';
 import { t } from '../../core/i18n';
@@ -5,13 +8,16 @@ import { attachFileSuggest } from '../../ui/file-suggest';
 import { renderTextWithLinks } from '../../ui/rich-text';
 
 export function renderMemoBody(container: HTMLElement, card: DashboardCard, callbacks: RenderCallbacks, app: App): void {
-	const text = [card.blockquote, card.body].filter(Boolean).join('\n');
+	const text = [card.blockquote && card.blockquote.split('\n').map(line => '> ' + line).join('\n'), card.body].filter(Boolean).join('\n');
 	let dirty = false;
+	let release: (() => void) | undefined;
 
 	// View mode: rendered text with clickable links
 	const view = container.createDiv({ cls: 'dashboard-memo-view' });
 	renderMemoViewContent(view, text, app);
+	keyboardAction(view);
 	view.addEventListener('click', () => {
+		release = trackInlineEdit(textarea);
 		view.setCssProps({ 'display': 'none' });
 		textarea.setCssProps({ 'display': '' });
 		textarea.focus();
@@ -21,7 +27,7 @@ export function renderMemoBody(container: HTMLElement, card: DashboardCard, call
 	const textarea = container.createEl('textarea', {
 		cls: 'dashboard-memo-textarea',
 		text: text,
-		attr: { placeholder: t('renderer.writeThoughts') },
+		attr: { 'aria-label': t('ui.memo'), placeholder: t('renderer.writeThoughts') },
 	});
 	textarea.setCssProps({ 'display': 'none' });
 
@@ -32,7 +38,7 @@ export function renderMemoBody(container: HTMLElement, card: DashboardCard, call
 	});
 
 	const save = () => {
-		if (!dirty) return;
+		if (!dirty) return undefined;
 		dirty = false;
 		const value = textarea.value;
 		const lines = value.split('\n');
@@ -40,28 +46,59 @@ export function renderMemoBody(container: HTMLElement, card: DashboardCard, call
 		const bodyLines: string[] = [];
 
 		for (const line of lines) {
-			if (line.startsWith('> ')) {
+			if (!bodyLines.length && line.startsWith('> ')) {
 				quoteLines.push(line.slice(2));
 			} else {
 				bodyLines.push(line);
 			}
 		}
 
-		callbacks.onMemoUpdate(card, {
-			body: bodyLines.join('\n').trim(),
+		return callbacks.onMemoUpdate(card, {
+			body: bodyLines.join('\n').replace(/^\n+|\n+$/g, ''),
 			blockquote: quoteLines.join('\n'),
 		});
 	};
 
-	textarea.addEventListener('blur', () => {
-		save();
+	let restoreFocus: (() => void) | undefined;
+	textarea.addEventListener('keydown', event => {
+		if (event.isComposing || event.defaultPrevented) return;
+		if (event.key !== 'Escape' && !(event.key === 'Enter' && (event.ctrlKey || event.metaKey))) return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (event.key === 'Escape') {
+			textarea.value = text;
+			dirty = false;
+		}
+		restoreFocus = rememberControl(view, '.dashboard-memo-view');
+		textarea.blur();
+	});
+
+	textarea.addEventListener('blur', handleAsync(async () => {
+		const restore = restoreFocus;
+		restoreFocus = undefined;
+		await Promise.resolve();
+		if (textarea.readOnly || !isEditing(textarea) || textarea.ownerDocument.activeElement === textarea) return;
+		const pending = save();
+		if (pending) {
+			textarea.readOnly = true;
+			const saved = await pending;
+			textarea.readOnly = false;
+			if (!saved) {
+				dirty = true;
+				if (restore && textarea.ownerDocument.activeElement === textarea.ownerDocument.body) textarea.focus();
+				return;
+			}
+		}
 		// If re-render didn't happen (not dirty), switch to view manually
-		if (document.body.contains(view)) {
+		if (view.isConnected) {
 			renderMemoViewContent(view, textarea.value, app);
 			view.setCssProps({ 'display': '' });
 			textarea.setCssProps({ 'display': 'none' });
 		}
-	});
+		release?.();
+		release = undefined;
+		restore?.();
+	}));
 }
 
 function renderMemoViewContent(container: HTMLElement, text: string, app: App): void {

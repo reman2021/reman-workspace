@@ -1,38 +1,38 @@
-import { App, Modal, setIcon } from 'obsidian';
+import { linkedLabel } from '../../ui/open-file';
+import { parseDocPaths, withDocPaths } from '../../core/project-links';
+import { searchFiles } from '../../ui/file-search';
+import { resultKeys } from '../../ui/keyboard';
+import { createIconButton } from '../../ui/icon-button';
+import { App, setIcon } from 'obsidian';
 import type { DashboardCard } from '../../core/types';
 import { t } from '../../core/i18n';
+import { DashboardModal } from '../../ui/dashboard-modal';
 import { initializeDashboardModal } from '../../ui/theme';
-import { createModalInputField } from '../../ui/modal-form';
+import { createSaveActions, createModalInputField } from '../../ui/modal-form';
 
-export class CardEditModal extends Modal {
+export class CardEditModal extends DashboardModal {
 	private card: DashboardCard;
-	private onSave: (updates: { title: string; body: string; coverImage: string }) => void;
+	private onSave: (updates: { title: string; body: string; coverImage: string }) => void | Promise<boolean>;
 	private linkedPaths: string[];
 	private coverImageValue: string;
-	private pendingPaths: Set<string> = new Set();
 
 	constructor(
 		app: App,
 		card: DashboardCard,
-		onSave: (updates: { title: string; body: string; coverImage: string }) => void,
+		onSave: (updates: { title: string; body: string; coverImage: string }) => void | Promise<boolean>,
 	) {
 		super(app);
 		this.card = card;
 		this.onSave = onSave;
 
-		this.linkedPaths = card.body.split('\n')
-			.map(line => line.trim())
-			.filter(line => line.startsWith('[[') && line.endsWith(']]'))
-			.map(line => line.slice(2, -2));
+		this.linkedPaths = parseDocPaths(card.body);
 
 		this.coverImageValue = card.coverImage || '';
 	}
 
 	onOpen(): void {
 		const { contentEl } = this;
-		contentEl.addClass('dashboard-modal');
-		initializeDashboardModal(this);
-		contentEl.createEl('h2', { text: t('cardEdit.title') });
+		initializeDashboardModal(this, t('cardEdit.title'));
 
 		const form = contentEl.createDiv({ cls: 'dashboard-modal-form' });
 
@@ -59,20 +59,21 @@ export class CardEditModal extends Modal {
 				return;
 			}
 			this.linkedPaths.forEach((docPath, idx) => {
-				const file = this.app.vault.getFileByPath(docPath);
+				const label = linkedLabel(docPath, this.linkedPaths);
 				const docItem = docsList.createDiv({ cls: 'dashboard-modal-doc-item' });
 				docItem.createSpan({
-					text: file?.basename ?? docPath.split('/').pop() ?? docPath,
+					text: label,
 					cls: 'dashboard-modal-doc-name',
 				});
 
-				const removeBtn = docItem.createEl('button', {
-					cls: 'dashboard-modal-doc-remove',
-				});
-				setIcon(removeBtn, 'x');
+				const removeBtn = createIconButton(docItem, 'x', t('common.remove', { name: label }), 'dashboard-modal-doc-remove');
 				removeBtn.addEventListener('click', () => {
 					this.linkedPaths = this.linkedPaths.filter((_, i) => i !== idx);
 					renderDocs();
+					renderSearchResults();
+					refreshKeys();
+					const buttons = docsList.querySelectorAll<HTMLButtonElement>('.dashboard-modal-doc-remove');
+					(buttons[idx] ?? buttons[idx - 1] ?? searchInput).focus();
 				});
 			});
 		};
@@ -82,6 +83,7 @@ export class CardEditModal extends Modal {
 		// Search with multi-select
 		const searchInput = createModalInputField(form, {
 			label: t('cardEdit.searchDocs'),
+			type: 'search',
 			placeholder: t('quickLinks.typeToSearch'),
 		});
 		const searchResults = searchInput.parentElement!.createDiv({ cls: 'dashboard-modal-search-results' });
@@ -91,19 +93,15 @@ export class CardEditModal extends Modal {
 			const q = searchInput.value.toLowerCase().trim();
 			if (!q) return;
 
-			const files = this.app.vault.getMarkdownFiles()
-				.filter(f => !f.path.startsWith('.'))
-				.filter(f => f.path.toLowerCase().includes(q) || f.basename.toLowerCase().includes(q))
-				.filter(f => !this.linkedPaths.includes(f.path))
-				.slice(0, 8);
+			const files = searchFiles(this.app.vault.getMarkdownFiles(), q, 8);
 
 			if (files.length === 0) {
-				searchResults.createDiv({ cls: 'dashboard-modal-search-hint', text: t('quickLinks.noDocsFound') });
+				searchResults.createDiv({ cls: 'dashboard-modal-search-hint', attr: { role: 'status' }, text: t('quickLinks.noDocsFound') });
 				return;
 			}
 
 			for (const file of files) {
-				const selected = this.pendingPaths.has(file.path);
+				const selected = this.linkedPaths.includes(file.path);
 				const item = searchResults.createDiv({ cls: 'dashboard-modal-search-item' + (selected ? ' is-selected' : '') });
 
 				const check = item.createDiv({ cls: 'dashboard-modal-search-check' });
@@ -116,72 +114,32 @@ export class CardEditModal extends Modal {
 				info.createSpan({ text: file.path, cls: 'dashboard-modal-search-path' });
 
 				item.addEventListener('click', () => {
-					if (this.pendingPaths.has(file.path)) {
-						this.pendingPaths.delete(file.path);
-					} else {
-						this.pendingPaths.add(file.path);
-					}
+					if (!this.app.vault.getFileByPath(file.path)) return;
+					if (selected) this.linkedPaths = this.linkedPaths.filter(path => path !== file.path);
+					else this.linkedPaths.push(file.path);
+					renderDocs();
 					renderSearchResults();
-					updateAddBtn();
+					refreshKeys();
 				});
 			}
 		};
 
-		searchInput.addEventListener('input', () => {
-			renderSearchResults();
+		const { refresh: refreshKeys, query } = resultKeys(searchInput, searchResults, '.dashboard-modal-search-item', {
+			multi: true, onQuery: renderSearchResults,
 		});
+		searchInput.addEventListener('focus', query);
 
-		searchInput.addEventListener('focus', () => {
-			if (searchInput.value.trim()) {
-				renderSearchResults();
-			}
-		});
-
-		// Batch add button
-		const addBtn = form.createEl('button', {
-			cls: 'dashboard-modal-batch-add mod-cta',
-			text: t('cardEdit.addSelected'),
-		});
-		addBtn.setCssProps({ 'display': 'none' });
-
-		const updateAddBtn = () => {
-			const count = this.pendingPaths.size;
-			if (count > 0) {
-				addBtn.setCssProps({ 'display': '' });
-				addBtn.textContent = t('cardEdit.addSelectedCount', { count: String(count) });
-			} else {
-				addBtn.setCssProps({ 'display': 'none' });
-			}
-		};
-
-		addBtn.addEventListener('click', () => {
-			if (this.pendingPaths.size === 0) return;
-			this.linkedPaths = [...this.linkedPaths, ...this.pendingPaths];
-			this.pendingPaths.clear();
-			searchInput.value = '';
-			searchResults.empty();
-			renderDocs();
-			updateAddBtn();
-		});
-
-		const actions = form.createDiv({ cls: 'dashboard-modal-actions' });
-
-		const saveBtn = actions.createEl('button', { text: t('common.save'), cls: 'mod-cta' });
-		saveBtn.addEventListener('click', () => {
-			const body = this.linkedPaths.map(p => `[[${p}]]`).join('\n');
-			this.onSave({
+		const { confirm: saveBtn } = createSaveActions(form, async () => {
+			const body = withDocPaths(this.card.body, this.linkedPaths);
+			if (await this.onSave({
 				title: titleInput.value.trim() || this.card.title,
 				body,
 				coverImage: coverInput.value.trim(),
-			});
-			this.close();
-		});
-
-		const cancelBtn = actions.createEl('button', { text: t('common.cancel') });
-		cancelBtn.addEventListener('click', () => this.close());
+			}) !== false) this.close();
+		}, () => this.close());
 
 		titleInput.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter') {
+			if (!e.isComposing && !e.defaultPrevented && e.key === 'Enter') {
 				e.preventDefault();
 				saveBtn.click();
 			}

@@ -1,30 +1,24 @@
+import { MarkdownIndex, updateSorted, type MarkdownEntry } from '../../data/markdown-index';
+import { isSearchableFile } from '../../utils/file-search';
+import { dayKey } from '../../utils/calendar-day';
 import { formatValue } from '../../utils/value';
 import type { App, TFile } from 'obsidian';
 import type { LibraryConfig, PropertyFilter } from '../../core/types';
 import { t, getLanguage } from '../../core/i18n';
 
-export interface LibraryFileResult {
-	file: TFile;
-	basename: string;
-	mtime: number;
-	ctime: number;
+export interface LibraryFileResult extends MarkdownEntry {
 	frontmatter: Record<string, unknown>;
-	preview: string;
 }
 
 export const DEFAULT_PAGE_SIZE = 20;
 export const PAGE_SIZE_OPTIONS = [10, 20, 50];
 
-export function extractFrontmatterProperties(app: App): Map<string, Set<string>> {
+export function extractFrontmatterProperties(index: MarkdownIndex): Map<string, Set<string>> {
 	const props = new Map<string, Set<string>>();
-	props.set('tags', new Set());
-	props.set('modified', new Set());
-	props.set('created', new Set());
-	props.set('path', new Set());
-
-	for (const file of app.vault.getMarkdownFiles()) {
-		if (file.path.startsWith('.')) continue;
-		const cache = app.metadataCache.getFileCache(file);
+	const inline = new Set<string>();
+	for (const entry of index.all()) {
+		if (!isSearchableFile(entry.file)) continue;
+		const cache = index.metadata(entry);
 		if (!cache?.frontmatter) continue;
 
 		const fm = cache.frontmatter;
@@ -41,57 +35,119 @@ export function extractFrontmatterProperties(app: App): Map<string, Set<string>>
 			}
 		}
 
-		// Tags from frontmatter and inline
-		const tagsSet = props.get('tags')!;
-		if (fm.tags) {
-			if (Array.isArray(fm.tags)) {
-				for (const tag of fm.tags) tagsSet.add(formatValue(tag));
-			} else {
-				tagsSet.add(formatValue(fm.tags));
-			}
-		}
-		if (cache.tags) {
-			for (const tag of cache.tags) tagsSet.add(tag.tag);
-		}
+		for (const tag of cache.tags ?? []) inline.add(tag.tag);
 	}
-
+	const tags = props.get('tags');
+	if (tags) for (const value of inline) tags.add(value);
 	return props;
 }
 
-export function queryVaultFiles(app: App, config: LibraryConfig): LibraryFileResult[] {
-	const files = app.vault.getMarkdownFiles();
-	const results: LibraryFileResult[] = [];
+/** 每个分区只缓存当前筛选及排序。翻页和切换布局不重新遍历笔记。 */
+export class LibraryQuery {
+	revision = 0;
+	private key?: string;
+	private rows: LibraryFileResult[] = [];
+	private members = new Map<string, LibraryFileResult>();
+	private names = new Map<string, Set<string>>();
+	private folders = new Map<string, Map<string, string>>();
 
-	for (const file of files) {
-		if (file.path.startsWith('.')) continue;
+	constructor(private index: MarkdownIndex) {}
 
-		const cache = app.metadataCache.getFileCache(file);
-		const fm = (cache?.frontmatter ?? {}) as Record<string, unknown>;
-
-		// Apply filters (AND logic)
-		let matches = true;
-		for (const filter of config.filters) {
-			if (!evaluateFilter(file, fm, filter, cache)) {
-				matches = false;
-				break;
-			}
-		}
-		if (!matches) continue;
-
-		results.push({
-			file,
-			basename: file.basename,
-			mtime: file.stat.mtime,
-			ctime: file.stat.ctime,
-			frontmatter: fm,
-			preview: '',
-		});
+	private match(entry: MarkdownEntry, config: LibraryConfig, search: string): LibraryFileResult | undefined {
+		const { file, path } = entry;
+		if (!isSearchableFile(file) || (search && !path.toLowerCase().includes(search))) return;
+		// 用户可能在事件合并窗口内切换时间筛选。重算时读取文件当前时间。
+		const { mtime, ctime } = file.stat;
+		const range = config.quickDateFilter;
+		if (range && !inDateRange(range.property === 'modified' ? mtime : ctime, range)) return;
+		const cache = this.index.metadata(entry);
+		const fm = cache?.frontmatter ?? {};
+		if (!config.filters.every(filter => evaluateFilter(file, fm, filter, cache))) return;
+		return { ...entry, mtime, ctime, frontmatter: fm };
 	}
 
-	// Sort
-	sortResults(results, config.sortBy, config.sortDesc);
+	private add(result: LibraryFileResult): void {
+		this.members.set(result.path, result);
+		let paths = this.names.get(result.basename);
+		if (!paths) this.names.set(result.basename, paths = new Set());
+		paths.add(result.path);
+		this.folders.delete(result.basename);
+	}
 
-	return results;
+	// 在全部匹配项中区分同名笔记，避免翻页后歧义。根目录用 / 表示。
+	folder(result: LibraryFileResult): string {
+		const paths = this.names.get(result.basename);
+		if (!paths || paths.size < 2) return '';
+		let labels = this.folders.get(result.basename);
+		if (!labels) {
+			labels = new Map();
+			const counts = new Map<string, number>();
+			const choices = new Map<string, string[]>();
+			for (const path of paths) {
+				const dirs = path.split('/').slice(0, -1);
+				const parts: string[] = [];
+				for (let i = dirs.length - 1; i >= 0; i--) {
+					const suffix = dirs.slice(i).join('/');
+					counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
+					parts.push(suffix);
+				}
+				choices.set(path, parts);
+			}
+			for (const [path, parts] of choices) {
+				labels.set(path, parts.find(part => counts.get(part) === 1) ?? '/' + (parts[parts.length - 1] ?? ''));
+			}
+			this.folders.set(result.basename, labels);
+		}
+		return labels.get(result.path) ?? '';
+	}
+
+	run(config: LibraryConfig, search = '', paths?: ReadonlySet<string>): LibraryFileResult[] {
+		const key = JSON.stringify([config.filters, config.sortBy, config.sortDesc, config.quickDateFilter, search]);
+		const compare = compareResults(config.sortBy, config.sortDesc);
+		if (key !== this.key) {
+			this.key = key;
+			this.revision++;
+			this.members.clear();
+			this.names.clear();
+			this.folders.clear();
+			for (const entry of this.index.all()) {
+				const result = this.match(entry, config, search);
+				if (result) this.add(result);
+			}
+			this.rows = Array.from(this.members.values()).sort(compare);
+		} else if (paths?.size) {
+			const changed = new Set<string>();
+			const additions: LibraryFileResult[] = [];
+			for (const path of paths) {
+				const old = this.members.get(path);
+				const entry = this.index.get(path);
+				const result = entry && this.match(entry, config, search);
+				if (!old && !result) continue;
+				changed.add(path);
+				if (old) {
+					this.members.delete(path);
+					const group = this.names.get(old.basename)!;
+					group.delete(path);
+					if (!group.size) this.names.delete(old.basename);
+					this.folders.delete(old.basename);
+				}
+				if (result) {
+					this.add(result);
+					additions.push(result);
+				}
+			}
+			if (changed.size) {
+				this.rows = updateSorted(this.rows, changed, additions, compare);
+				this.revision++;
+			}
+		}
+		return this.rows;
+	}
+}
+
+export function inDateRange(timestamp: number, range: { start: string; end: string }): boolean {
+	const date = dayKey(new Date(timestamp));
+	return (!range.start || date >= range.start) && (!range.end || date <= range.end);
 }
 
 function evaluateFilter(
@@ -126,13 +182,7 @@ function evaluateFilter(
 
 	if (prop === 'modified' || prop === 'created') {
 		const ts = prop === 'modified' ? file.stat.mtime : file.stat.ctime;
-		const dateStr = new Date(ts).toISOString().slice(0, 10);
-		if (filter.dateRange) {
-			if (filter.dateRange.start && dateStr < filter.dateRange.start) return false;
-			if (filter.dateRange.end && dateStr > filter.dateRange.end) return false;
-			return true;
-		}
-		return filter.values.includes(dateStr);
+		return filter.dateRange ? inDateRange(ts, filter.dateRange) : filter.values.includes(dayKey(new Date(ts)));
 	}
 
 	if (prop === 'path') {
@@ -150,8 +200,7 @@ function evaluateFilter(
 	return filter.values.includes(formatValue(value));
 }
 
-export async function loadPreview(app: App, file: TFile): Promise<string> {
-	const cache = app.metadataCache.getFileCache(file);
+export async function loadPreview(app: App, { file, cache }: LibraryFileResult): Promise<string> {
 	if (!cache?.frontmatter?.position) return '';
 	const startLine = (cache.frontmatter.position as { end: { line: number } }).end.line + 1;
 	const raw = await app.vault.cachedRead(file);
@@ -164,8 +213,8 @@ export async function loadPreview(app: App, file: TFile): Promise<string> {
 	return previewLines.join(' ').slice(0, 120);
 }
 
-function sortResults(results: LibraryFileResult[], sortBy: string, desc: boolean): void {
-	results.sort((a, b) => {
+function compareResults(sortBy: string, desc: boolean) {
+	return (a: LibraryFileResult, b: LibraryFileResult) => {
 		let cmp = 0;
 		if (sortBy === 'name') {
 			cmp = a.basename.localeCompare(b.basename);
@@ -178,8 +227,8 @@ function sortResults(results: LibraryFileResult[], sortBy: string, desc: boolean
 			const bVal = b.frontmatter[sortBy];
 			cmp = comparePropertyValues(aVal, bVal);
 		}
-		return desc ? -cmp : cmp;
-	});
+		return (desc ? -cmp : cmp) || a.order - b.order;
+	};
 }
 
 function comparePropertyValues(a: unknown, b: unknown): number {

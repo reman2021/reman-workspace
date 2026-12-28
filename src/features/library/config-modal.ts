@@ -1,36 +1,43 @@
-import { App, Modal, Setting, setIcon } from 'obsidian';
+import { MarkdownIndex } from '../../data/markdown-index';
+import { bindFilterSearch } from '../../ui/keyboard';
+import { createSaveActions } from '../../ui/modal-form';
+import { createIconButton } from '../../ui/icon-button';
+import { App, Setting } from 'obsidian';
 import type { LibraryConfig, LibraryViewMode, PropertyFilter } from '../../core/types';
-import { extractFrontmatterProperties, queryVaultFiles } from './query';
+import { extractFrontmatterProperties, LibraryQuery } from './query';
 import { collectTableColumnCandidates, normalizeTableColumns, resolveTableColumns } from './table-columns';
+import { DashboardModal } from '../../ui/dashboard-modal';
 import { initializeDashboardModal } from '../../ui/theme';
 import { t } from '../../core/i18n';
 
-export class LibraryConfigModal extends Modal {
-	constructor(app: App, private config: LibraryConfig, private onSave: (config: LibraryConfig) => void) { super(app); }
+export class LibraryConfigModal extends DashboardModal {
+	constructor(
+		app: App, private config: LibraryConfig, private onSave: (config: LibraryConfig) => void | Promise<boolean>,
+		private index = new MarkdownIndex(app),
+	) { super(app); }
 	onOpen(): void {
 		const root = this.contentEl;
-		root.addClass('dashboard-modal'); initializeDashboardModal(this);
-		root.createEl('h2', { text: t('library.configTitle') });
+		initializeDashboardModal(this, t('library.configTitle'));
 		const config: LibraryConfig = JSON.parse(JSON.stringify(this.config)) as LibraryConfig;
 		new Setting(root).setName(t('library.viewMode')).addDropdown(control => control
 			.addOptions({ grid: t('library.viewGrid'), list: t('library.viewList'), table: t('library.viewTable'), kanban: t('library.viewKanban') })
 			.setValue(config.viewMode).onChange(value => { config.viewMode = value as LibraryViewMode; }));
-		const properties = extractFrontmatterProperties(this.app);
-		// Configuration choices contain only properties explicitly declared in frontmatter.
-		for (const synthetic of ['modified', 'created', 'path', 'tags']) {
-			const declared = this.app.vault.getMarkdownFiles().some(file => Object.prototype.hasOwnProperty.call(this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}, synthetic));
-			if (!declared) properties.delete(synthetic);
-		}
+		const properties = extractFrontmatterProperties(this.index);
+		const query = new LibraryQuery(this.index);
+		// 列候选只受持久筛选规则约束，临时日期范围不能删掉已有列。
+		const matches = () => query.run({ ...config, quickDateFilter: undefined });
 		const names = [...properties.keys()].sort();
 
 		let tableColumnsTouched = config.tableColumns !== undefined;
 		let selectedTableColumns = config.tableColumns !== undefined
 			? normalizeTableColumns(config.tableColumns) ?? []
-			: resolveTableColumns(config, queryVaultFiles(this.app, config));
+			: resolveTableColumns(config, matches());
 
 		const filterArea = root.createDiv({ cls: 'dashboard-library-filter-editor' });
 		let expandedIndex: number | null = null;
 		const renderFilters = () => {
+			const active = filterArea.ownerDocument.activeElement;
+			const cardIndex = Array.from(filterArea.children).findIndex(card => card.contains(active));
 			filterArea.empty();
 			config.filters.forEach((filter, index) => {
 				const card = filterArea.createDiv({ cls: 'dashboard-library-filter-config' });
@@ -65,11 +72,7 @@ export class LibraryConfigModal extends Modal {
 					renderFilters();
 				});
 
-				const remove = header.createEl('button', {
-					cls: 'dashboard-library-filter-config-remove',
-					attr: { type: 'button', 'aria-label': t('common.delete') },
-				});
-				setIcon(remove, 'trash-2');
+				const remove = createIconButton(header, 'trash-2', t('common.delete'), 'dashboard-library-filter-config-remove');
 				remove.addEventListener('click', () => {
 					config.filters.splice(index, 1);
 					expandedIndex = null;
@@ -79,8 +82,8 @@ export class LibraryConfigModal extends Modal {
 				if (expandedIndex !== index) return;
 				const body = card.createDiv({ cls: 'dashboard-library-filter-config-body' });
 				const search = body.createEl('input', {
-					cls: 'dashboard-modal-input dashboard-library-filter-config-search',
-					attr: { type: 'search', placeholder: t('library.filterSearchPlaceholder') },
+					cls: 'rm-input dashboard-modal-input dashboard-library-filter-config-search',
+					attr: { type: 'search', 'aria-label': t('library.filterSearchPlaceholder'), placeholder: t('library.filterSearchPlaceholder') },
 				});
 				const list = body.createDiv({ cls: 'dashboard-library-filter-config-values' });
 				const values = [...new Set([...(properties.get(filter.property) ?? []), ...filter.values])].sort();
@@ -89,7 +92,7 @@ export class LibraryConfigModal extends Modal {
 					const query = search.value.trim().toLowerCase();
 					const filtered = query ? values.filter(value => value.toLowerCase().includes(query)) : values;
 					if (filtered.length === 0) {
-						list.createDiv({ cls: 'dashboard-library-filter-config-empty', text: t('library.filterNoValues') });
+						list.createDiv({ cls: 'dashboard-library-filter-config-empty', attr: { role: 'status' }, text: t('library.filterNoValues') });
 						return;
 					}
 					for (const value of filtered) {
@@ -106,12 +109,17 @@ export class LibraryConfigModal extends Modal {
 						});
 					}
 				};
-				search.addEventListener('input', renderValues);
+				bindFilterSearch(search, renderValues, list);
 				renderValues();
 			});
 			renderTableColumns();
+			if (cardIndex >= 0) {
+				const current = filterArea.children[Math.min(cardIndex, filterArea.children.length - 1)];
+				const selector = active?.matches('select') ? 'select' : '.dashboard-library-filter-config-summary';
+				(current?.querySelector<HTMLElement>(selector) ?? addFilter.settingEl.querySelector('button'))?.focus();
+			}
 		};
-		new Setting(root).addButton(button => button.setButtonText(t('library.addFilter')).onClick(() => {
+		const addFilter = new Setting(root).addButton(button => button.setButtonText(t('library.addFilter')).onClick(() => {
 			const property = names[0]; if (!property) return;
 			const filter: PropertyFilter = { property, values: [] };
 			config.filters.push(filter);
@@ -119,10 +127,16 @@ export class LibraryConfigModal extends Modal {
 			renderFilters();
 		}));
 
+		if (!names.length) {
+			const button = addFilter.settingEl.querySelector('button');
+			if (button) button.disabled = true;
+			addFilter.setDesc(t('library.noProperties'));
+		}
+
 		const tableColumnEditor = root.createEl('details', { cls: 'dashboard-library-table-column-editor' });
 		tableColumnEditor.createEl('summary', { text: t('library.tableColumns') });
 		const tableColumnSearch = tableColumnEditor.createEl('input', {
-			cls: 'dashboard-modal-input dashboard-library-table-column-search',
+			cls: 'rm-input dashboard-modal-input dashboard-library-table-column-search',
 			attr: {
 				type: 'search',
 				placeholder: t('library.tableColumnSearchPlaceholder'),
@@ -136,9 +150,17 @@ export class LibraryConfigModal extends Modal {
 			tableColumnsTouched = true;
 			config.tableColumns = [...selectedTableColumns];
 		};
+		let previousResults: ReturnType<LibraryQuery['run']> | undefined;
+		let candidates: string[] = [];
 		const renderTableColumns = () => {
-			const results = queryVaultFiles(this.app, config);
-			const candidates = collectTableColumnCandidates(results);
+			const active = tableColumnList.ownerDocument.activeElement;
+			const activeColumn = tableColumnList.contains(active)
+				? active?.closest<HTMLElement>('[data-table-column]')?.dataset.tableColumn : undefined;
+			const results = matches();
+			if (previousResults !== results) {
+				candidates = collectTableColumnCandidates(results);
+				previousResults = results;
+			}
 			const candidateSet = new Set(candidates);
 			if (!tableColumnsTouched) selectedTableColumns = resolveTableColumns(config, results);
 			const availableSelection = selectedTableColumns.filter(column => candidateSet.has(column));
@@ -158,7 +180,7 @@ export class LibraryConfigModal extends Modal {
 
 			tableColumnList.empty();
 			if (visible.length === 0) {
-				tableColumnList.createDiv({ cls: 'dashboard-library-table-column-empty', text: t('library.tableColumnNoMatches') });
+				tableColumnList.createDiv({ cls: 'dashboard-library-table-column-empty', attr: { role: 'status' }, text: t('library.tableColumnNoMatches') });
 				return;
 			}
 			for (const column of visible) {
@@ -182,20 +204,19 @@ export class LibraryConfigModal extends Modal {
 				});
 
 				const actions = row.createDiv({ cls: 'dashboard-library-table-column-actions' });
+				if (activeColumn === column && (!isSelected || active?.matches('input'))) checkbox.focus();
 				if (!isSelected) continue;
 				const selectedIndex = selectedTableColumns.indexOf(column);
 				for (const [direction, offset, icon] of [['up', -1, 'arrow-up'], ['down', 1, 'arrow-down']] as const) {
 					const targetIndex = selectedIndex + offset;
-					const button = actions.createEl('button', {
-						cls: 'dashboard-library-table-column-move',
-						attr: {
-							type: 'button',
-							'aria-label': t(direction === 'up' ? 'library.tableColumnMoveUp' : 'library.tableColumnMoveDown', { property: displayTableColumn(column) }),
-							'data-direction': direction,
-						},
-					});
-					setIcon(button, icon);
+					const button = createIconButton(actions, icon,
+						t(direction === 'up' ? 'library.tableColumnMoveUp' : 'library.tableColumnMoveDown', { property: displayTableColumn(column) }),
+						'dashboard-library-table-column-move');
+					button.dataset.direction = direction;
 					button.disabled = targetIndex < 0 || targetIndex >= selectedTableColumns.length;
+					if (activeColumn === column && active?.getAttribute('data-direction') === direction) {
+						(button.disabled ? checkbox : button).focus();
+					}
 					button.addEventListener('click', () => {
 						if (button.disabled) return;
 						const current = selectedTableColumns[selectedIndex]!;
@@ -207,15 +228,16 @@ export class LibraryConfigModal extends Modal {
 				}
 			}
 		};
-		tableColumnSearch.addEventListener('input', renderTableColumns);
+		bindFilterSearch(tableColumnSearch, renderTableColumns, tableColumnList);
 		renderFilters();
 		const sortOptions = Object.fromEntries(['modified', 'created', 'name', ...names].map(name => [name, name]));
 		new Setting(root).setName(t('library.sortBy')).addDropdown(control => control.addOptions(sortOptions).setValue(config.sortBy).onChange(value => { config.sortBy = value; }));
 		new Setting(root).setName(t('library.sortDesc')).addToggle(control => control.setValue(config.sortDesc).onChange(value => { config.sortDesc = value; }));
 		new Setting(root).setName(t('library.kanbanGroupBy')).addDropdown(control => control.addOptions({ '': '—', ...Object.fromEntries(names.map(name => [name, name])) })
 			.setValue(config.kanbanGroupBy ?? '').onChange(value => { config.kanbanGroupBy = value; }));
-		new Setting(root).addButton(button => button.setButtonText(t('common.save')).setCta().onClick(() => { this.onSave(config); this.close(); }))
-			.addButton(button => button.setButtonText(t('common.cancel')).onClick(() => this.close()));
+		createSaveActions(root, async () => {
+			if (await this.onSave(config) !== false) this.close();
+		}, () => this.close());
 	}
 	onClose(): void { this.contentEl.empty(); }
 }

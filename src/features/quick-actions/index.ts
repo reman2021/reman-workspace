@@ -1,14 +1,16 @@
-import { App, Modal, setIcon } from 'obsidian';
+import { shortcutKeys, uniqueOrder } from '../../core/quick-actions';
+import { createButton } from '@reman/obsidian-ui';
+import { resultKeys } from '../../ui/keyboard';
+import { bindReorder } from '../../ui/reorder';
+import { createIconButton } from '../../ui/icon-button';
+import { App, setIcon } from 'obsidian';
 import type { QuickAction } from '../../core/types';
-import { getCommands } from '../../utils/internal-api';
-import { renderFileSearch } from '../../ui/file-search';
+import { searchCommands } from '../../utils/internal-api';
+import { renderFileSearch, searchFiles } from '../../ui/file-search';
 import { PRESET_ACTIONS } from '../../core/types';
 import { t } from '../../core/i18n';
+import { DashboardModal } from '../../ui/dashboard-modal';
 import { initializeDashboardModal } from '../../ui/theme';
-
-function actionKey(action: QuickAction, isPreset: boolean): string {
-	return isPreset ? `p:${action.target}` : `c:${action.target}`;
-}
 
 interface OrderedAction {
 	action: QuickAction;
@@ -17,37 +19,34 @@ interface OrderedAction {
 }
 
 function buildOrderedActions(actions: QuickAction[], order?: string[], hiddenPresets?: string[]): OrderedAction[] {
-	const hidden = new Set(hiddenPresets ?? []);
+	const hidden = new Set(hiddenPresets);
+	const keys = shortcutKeys(actions);
 	const all: OrderedAction[] = [
-		...PRESET_ACTIONS.filter(a => !hidden.has(actionKey(a, true))).map((a) => ({ action: a, isPreset: true, key: actionKey(a, true) })),
-		...actions.map(a => ({ action: a, isPreset: false, key: actionKey(a, false) })),
+		...PRESET_ACTIONS.filter(a => !hidden.has('p:' + a.target)).map(a => ({
+			action: { ...a, name: t(a.target === 'daily-notes' ? 'quickActions.journal' : 'quickActions.note') },
+			isPreset: true, key: 'p:' + a.target,
+		})),
+		...actions.map((action, index) => ({ action, isPreset: false, key: keys[index]! })),
 	];
-
-	if (!order || order.length === 0) return all;
-
-	const keySet = new Set(order);
+	const remaining = new Map(all.map(item => [item.key, item]));
 	const ordered: OrderedAction[] = [];
-	for (const k of order) {
-		const found = all.find(a => a.key === k);
-		if (found) ordered.push(found);
+	for (const key of uniqueOrder(order ?? [])) {
+		const item = remaining.get(key);
+		if (item) { ordered.push(item); remaining.delete(key); }
 	}
-	for (const a of all) {
-		if (!keySet.has(a.key)) ordered.push(a);
-	}
-	return ordered;
+	return [...ordered, ...remaining.values()];
 }
 
 export function renderQuickActions(
 	container: HTMLElement,
 	actions: QuickAction[],
 	onExecute: (action: QuickAction) => void,
-	_onRemove: (index: number) => void,
+	onRemove: (key: string, action: QuickAction, index: number) => void,
 	onAdd: () => void,
 	initialPinned?: boolean,
 	onTogglePin?: () => void,
 	order?: string[],
 	onReorder?: (order: string[]) => void,
-	onRemoveByKey?: (key: string) => void,
 	hiddenPresets?: string[],
 	search?: { app: App; onOpen: (path: string) => void },
 ): void {
@@ -58,31 +57,22 @@ export function renderQuickActions(
 
 	const btnGroup = header.createDiv({ cls: 'dashboard-qa-btn-group' });
 
-	const addBtn = btnGroup.createEl('button', {
-		cls: 'dashboard-qa-add-btn',
-		attr: { 'aria-label': t('quickActions.addAction') },
-	});
-	setIcon(addBtn, 'plus');
+	const addBtn = createIconButton(btnGroup, 'plus', t('quickActions.addAction'), 'dashboard-qa-add-btn');
 	addBtn.addEventListener('click', onAdd);
 
 	// Pin button (right of add button)
 
 	if (onTogglePin) {
 		let pinned = initialPinned ?? false;
-		const pinBtn = btnGroup.createEl('button', {
-			cls: 'dashboard-qa-pin-btn',
-			attr: { 'aria-label': 'Toggle pin' },
-		});
-		const updatePinIcon = () => {
-			setIcon(pinBtn, pinned ? 'pin' : 'pin-off');
-			pinBtn.toggleClass('dashboard-qa-pin-btn--active', pinned);
-		};
-		updatePinIcon();
+		const pinBtn = createIconButton(btnGroup, pinned ? 'pin' : 'pin-off', t(pinned ? 'ui.unpin' : 'ui.pin'), 'dashboard-qa-pin-btn');
+		pinBtn.toggleClass('dashboard-qa-pin-btn--active', pinned);
 		pinBtn.addEventListener('click', (e) => {
 			e.stopPropagation();
 			onTogglePin();
 			pinned = !pinned;
-			updatePinIcon();
+			setIcon(pinBtn, pinned ? 'pin' : 'pin-off');
+			pinBtn.setAttribute('aria-label', t(pinned ? 'ui.unpin' : 'ui.pin'));
+			pinBtn.toggleClass('dashboard-qa-pin-btn--active', pinned);
 		});
 	}
 
@@ -160,30 +150,38 @@ export function renderQuickActions(
 			attr: { draggable: 'true', 'data-qa-key': key },
 		});
 
-		const iconEl = item.createSpan({ cls: 'dashboard-qa-icon' });
+		const run = item.createEl('button', { cls: 'dashboard-qa-run', attr: { type: 'button' } });
+		const iconEl = run.createSpan({ cls: 'dashboard-qa-icon' });
 		setIcon(iconEl, action.icon);
-		item.createSpan({ text: action.name, cls: 'dashboard-qa-name' });
-		item.setAttribute('title', action.name);
+		const label = run.createSpan({ text: action.name, cls: 'dashboard-qa-name' });
+		label.addEventListener('mouseenter', () => {
+			if (label.scrollWidth > label.clientWidth) label.setAttribute('aria-label', action.name);
+			else label.removeAttribute('aria-label');
+		});
 
-		// Remove button (on all items)
-		const removeHandler = onRemoveByKey ?? ((k: string) => {
-			if (k.startsWith('c:')) {
-				const idx = actions.findIndex(a => `c:${a.target}` === k);
-				if (idx !== -1) _onRemove(idx);
-			}
-		});
-		const removeBtn = item.createEl('button', {
-			cls: 'dashboard-qa-remove',
-			attr: { 'aria-label': t('common.remove', { name: action.name }) },
-		});
-		setIcon(removeBtn, 'x');
+		const remove = () => onRemove(key, action, actions.indexOf(action));
+		const removeLabel = t(isPreset ? 'actions.hideShortcut' : 'common.remove', { name: action.name });
+		const removeBtn = createIconButton(item, 'x', removeLabel, 'dashboard-qa-remove');
 		removeBtn.addEventListener('click', (e) => {
 			e.stopPropagation();
-			removeHandler(key);
+			remove();
 		});
 
 		item.addEventListener('click', () => onExecute(action));
-		item.setAttribute('role', 'button');
+		if (onReorder) {
+			run.setAttribute('aria-description', t('quickActions.reorder'));
+			bindReorder(item, {
+				list: '.dashboard-qa-list', row: '.dashboard-qa-item',
+				removeLabel,
+				remove,
+				move: index => {
+					const keys = ordered.map(entry => entry.key);
+					keys.splice(keys.indexOf(key), 1);
+					keys.splice(index, 0, key);
+					onReorder(keys);
+				},
+			}, run, '.dashboard-qa-run', iconEl);
+		}
 
 		// DnD events
 		item.addEventListener('dragstart', (e) => onDragStart(e, key));
@@ -195,139 +193,109 @@ export function renderQuickActions(
 
 }
 
-export class AddActionModal extends Modal {
-	private onSelect: (action: QuickAction) => void;
+function renderFileResults(app: App, container: HTMLElement, q: string, choose: (name: string, path: string) => void, markdownOnly = false): void {
+	if (!q) {
+		container.createDiv({ cls: 'dashboard-docsearch-hint', attr: { role: 'status' }, text: t('quickActions.typeToSearchFile') });
+		return;
+	}
+
+	const files = searchFiles(markdownOnly ? app.vault.getMarkdownFiles() : app.vault.getFiles(), q);
+
+	if (files.length === 0) {
+		container.createDiv({ cls: 'dashboard-docsearch-hint', attr: { role: 'status' }, text: t('quickActions.noResults') });
+		return;
+	}
+
+	for (const file of files) {
+		const item = container.createDiv({ cls: 'dashboard-docsearch-item' });
+		setIcon(item.createSpan({ cls: 'dashboard-docsearch-icon' }), 'file-text');
+		const info = item.createDiv({ cls: 'dashboard-docsearch-info' });
+		info.createEl('div', { cls: 'dashboard-docsearch-name', text: file.basename });
+		info.createEl('div', { cls: 'dashboard-docsearch-path', text: file.path });
+
+		item.addEventListener('click', () => {
+			if (app.vault.getFileByPath(file.path)) choose(file.basename, file.path);
+		});
+	}
+}
+
+export class AddActionModal extends DashboardModal {
+	private onSelect: (action: QuickAction) => void | Promise<boolean>;
 	private activeTab: 'file' | 'command' = 'file';
 
-	constructor(app: App, onSelect: (action: QuickAction) => void) {
+	constructor(app: App, onSelect: (action: QuickAction) => void | Promise<boolean>) {
 		super(app);
 		this.onSelect = onSelect;
 	}
 
 	onOpen(): void {
 		const { contentEl } = this;
-		contentEl.addClass('dashboard-modal');
-		initializeDashboardModal(this);
-		contentEl.createEl('h2', { text: t('quickActions.addAction') });
+		initializeDashboardModal(this, t('quickActions.addAction'));
 
 		const tabBar = contentEl.createDiv({ cls: 'dashboard-action-tabs' });
-		const fileTab = tabBar.createEl('button', {
-			cls: 'dashboard-action-tab active',
-			text: t('quickActions.fileTab'),
-		});
-		const cmdTab = tabBar.createEl('button', {
-			cls: 'dashboard-action-tab',
-			text: t('quickActions.commandTab'),
-		});
+		const fileTab = createButton(tabBar, t('quickActions.fileTab'), 'dashboard-action-tab active');
+		const cmdTab = createButton(tabBar, t('quickActions.commandTab'), 'dashboard-action-tab');
 
 		const searchWrap = contentEl.createDiv({ cls: 'dashboard-docsearch' });
 
 		const switchTab = (tab: 'file' | 'command') => {
 			this.activeTab = tab;
+			fileTab.setAttribute('aria-pressed', String(tab === 'file'));
+			cmdTab.setAttribute('aria-pressed', String(tab === 'command'));
 			fileTab.toggleClass('active', tab === 'file');
 			cmdTab.toggleClass('active', tab === 'command');
 			input.value = '';
-			renderResults('');
+			input.dispatchEvent(new Event('input'));
+			input.focus();
 		};
 
 		fileTab.addEventListener('click', () => switchTab('file'));
 		cmdTab.addEventListener('click', () => switchTab('command'));
 
 		const input = searchWrap.createEl('input', {
-			cls: 'dashboard-modal-input dashboard-docsearch-input',
-			attr: { type: 'text', placeholder: t('quickActions.searchPlaceholder'), autofocus: 'true' },
+			cls: 'rm-input dashboard-modal-input dashboard-docsearch-input',
+			attr: { type: 'search', 'aria-label': t('quickActions.searchPlaceholder'), placeholder: t('quickActions.searchPlaceholder'), autofocus: 'true' },
 		});
 
 		const resultsList = searchWrap.createDiv({ cls: 'dashboard-docsearch-results' });
 
 		const renderResults = (query: string) => {
-			resultsList.empty();
 			const q = query.toLowerCase().trim();
 			if (this.activeTab === 'file') {
-				this.renderFileResults(resultsList, q);
+				renderFileResults(this.app, resultsList, q, (name, path) => {
+					void this.saveSelection(() => this.onSelect({ name, icon: 'file-text', type: 'file', target: path }));
+				});
 			} else {
 				this.renderCommandResults(resultsList, q);
 			}
 		};
 
-		input.addEventListener('input', () => renderResults(input.value));
-		renderResults('');
-
-		const cancelBtn = contentEl.createEl('button', {
-			cls: 'dashboard-docsearch-cancel',
-			text: t('common.cancel'),
-		});
-		cancelBtn.addEventListener('click', () => this.close());
-	}
-
-	private renderFileResults(container: HTMLElement, q: string): void {
-		if (!q) {
-			container.createDiv({ cls: 'dashboard-docsearch-hint', text: t('quickActions.typeToSearchFile') });
-			return;
-		}
-
-		const files = this.app.vault.getFiles()
-			.filter(f => !f.path.startsWith('.'))
-			.filter(f => f.extension === 'md' || f.extension === 'pdf' || f.extension === 'canvas' || f.extension === 'base' || /\.(png|jpg|jpeg|gif|svg|webp|bmp|mp3|mp4|m4a|m4b|mov|mkv|avi)$/i.test(f.path))
-			.filter(f => f.path.toLowerCase().includes(q) || f.basename.toLowerCase().includes(q))
-			.slice(0, 20);
-
-		if (files.length === 0) {
-			container.createDiv({ cls: 'dashboard-docsearch-hint', text: t('quickActions.noResults') });
-			return;
-		}
-
-		for (const file of files) {
-			const item = container.createDiv({ cls: 'dashboard-docsearch-item' });
-			item.createEl('span', { cls: 'dashboard-docsearch-icon', text: '\u{1F4C4}' });
-			const info = item.createDiv({ cls: 'dashboard-docsearch-info' });
-			info.createEl('div', { cls: 'dashboard-docsearch-name', text: file.basename });
-			info.createEl('div', { cls: 'dashboard-docsearch-path', text: file.path });
-
-			item.addEventListener('click', () => {
-				this.onSelect({ name: file.basename, icon: 'file-text', type: 'file', target: file.path });
-				this.close();
-			});
-		}
+		resultKeys(input, resultsList, '.dashboard-docsearch-item', { onQuery: () => renderResults(input.value) });
+		switchTab('file');
+		createButton(contentEl, t('common.cancel'), 'dashboard-docsearch-cancel').onclick = () => this.close();
 	}
 
 	private renderCommandResults(container: HTMLElement, q: string): void {
-		const commands = getCommands(this.app)?.commands;
-
-		if (!commands) {
-			container.createDiv({ cls: 'dashboard-docsearch-hint', text: t('quickActions.noResults') });
-			return;
-		}
-
-		const entries = Object.entries(commands)
-			.map(([id, cmd]) => ({ id, name: cmd.name ?? id }))
-			.filter(entry => {
-				if (!q) return true;
-				return entry.name.toLowerCase().includes(q) || entry.id.toLowerCase().includes(q);
-			})
-			.sort((a, b) => a.name.localeCompare(b.name))
-			.slice(0, 30);
-
 		if (!q) {
-			container.createDiv({ cls: 'dashboard-docsearch-hint', text: t('quickActions.typeToSearchCmd') });
+			container.createDiv({ cls: 'dashboard-docsearch-hint', attr: { role: 'status' }, text: t('quickActions.typeToSearchCmd') });
 			return;
 		}
+		const entries = searchCommands(this.app, q);
 
 		if (entries.length === 0) {
-			container.createDiv({ cls: 'dashboard-docsearch-hint', text: t('quickActions.noResults') });
+			container.createDiv({ cls: 'dashboard-docsearch-hint', attr: { role: 'status' }, text: t('quickActions.noResults') });
 			return;
 		}
 
 		for (const entry of entries) {
 			const item = container.createDiv({ cls: 'dashboard-docsearch-item' });
-			item.createEl('span', { cls: 'dashboard-docsearch-icon', text: '⚙️' });
+			setIcon(item.createSpan({ cls: 'dashboard-docsearch-icon' }), 'terminal');
 			const info = item.createDiv({ cls: 'dashboard-docsearch-info' });
 			info.createEl('div', { cls: 'dashboard-docsearch-name', text: entry.name });
 			info.createEl('div', { cls: 'dashboard-docsearch-path', text: entry.id });
 
 			item.addEventListener('click', () => {
-				this.onSelect({ name: entry.name, icon: 'terminal', type: 'command', target: entry.id });
-				this.close();
+				void this.saveSelection(() => this.onSelect({ name: entry.name, icon: 'terminal', type: 'command', target: entry.id }));
 			});
 		}
 	}
@@ -339,58 +307,32 @@ export class AddActionModal extends Modal {
 }
 
 // Kept for project search modal reuse
-export class DocSearchModal extends Modal {
-	private onSelect: (link: { name: string; path: string }) => void;
+export class DocSearchModal extends DashboardModal {
+	private onSelect: (link: { name: string; path: string }) => void | Promise<boolean>;
 
-	constructor(app: App, onSelect: (link: { name: string; path: string }) => void) {
+	constructor(app: App, onSelect: (link: { name: string; path: string }) => void | Promise<boolean>, private markdownTitle?: string) {
 		super(app);
 		this.onSelect = onSelect;
 	}
 
 	onOpen(): void {
 		const { contentEl } = this;
-		contentEl.addClass('dashboard-modal');
-		initializeDashboardModal(this);
-		contentEl.createEl('h2', { text: t('quickActions.fileTab') });
+		initializeDashboardModal(this, this.markdownTitle ?? t('quickActions.fileTab'));
 
 		const searchWrap = contentEl.createDiv({ cls: 'dashboard-docsearch' });
 		const input = searchWrap.createEl('input', {
-			cls: 'dashboard-modal-input dashboard-docsearch-input',
-			attr: { type: 'text', placeholder: t('quickActions.searchPlaceholder'), autofocus: 'true' },
+			cls: 'rm-input dashboard-modal-input dashboard-docsearch-input',
+			attr: { type: 'search', 'aria-label': t('quickActions.searchPlaceholder'), placeholder: t('quickActions.searchPlaceholder'), autofocus: 'true' },
 		});
 		const resultsList = searchWrap.createDiv({ cls: 'dashboard-docsearch-results' });
 
-		const renderResults = (query: string) => {
-			resultsList.empty();
-			const q = query.toLowerCase().trim();
-			if (!q) return;
-
-			const files = this.app.vault.getFiles()
-				.filter(f => !f.path.startsWith('.'))
-				.filter(f => f.extension === 'md' || f.extension === 'pdf' || f.extension === 'canvas' || f.extension === 'base' || /\.(png|jpg|jpeg|gif|svg|webp|bmp|mp3|mp4|m4a|m4b|mov|mkv|avi)$/i.test(f.path))
-				.filter(f => f.path.toLowerCase().includes(q) || f.basename.toLowerCase().includes(q))
-				.slice(0, 20);
-
-			for (const file of files) {
-				const item = resultsList.createDiv({ cls: 'dashboard-docsearch-item' });
-				item.createEl('span', { cls: 'dashboard-docsearch-icon', text: '\u{1F4C4}' });
-				const info = item.createDiv({ cls: 'dashboard-docsearch-info' });
-				info.createEl('div', { cls: 'dashboard-docsearch-name', text: file.basename });
-				info.createEl('div', { cls: 'dashboard-docsearch-path', text: file.path });
-				item.addEventListener('click', () => {
-					this.onSelect({ name: file.basename, path: file.path });
-					this.close();
-				});
-			}
-		};
-
-		input.addEventListener('input', () => renderResults(input.value));
+		resultKeys(input, resultsList, '.dashboard-docsearch-item', { onQuery: () => {
+			renderFileResults(this.app, resultsList, input.value.trim(), (name, path) => {
+				void this.saveSelection(() => this.onSelect({ name, path }));
+			}, !!this.markdownTitle);
+		} });
 		input.focus();
-
-		contentEl.createEl('button', {
-			cls: 'dashboard-docsearch-cancel',
-			text: t('common.cancel'),
-		}).addEventListener('click', () => this.close());
+		createButton(contentEl, t('common.cancel'), 'dashboard-docsearch-cancel').onclick = () => this.close();
 	}
 
 	onClose(): void {
