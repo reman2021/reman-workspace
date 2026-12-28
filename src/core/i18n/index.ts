@@ -16,7 +16,9 @@ export function getLanguage(): Language {
 const translations: Record<Language, Record<string, string>> = { en, zh };
 
 export function t(key: string, params?: Record<string, string | number>): string {
-	let str = translations[currentLang][key] ?? translations.en[key] ?? key;
+	const messages = translations[currentLang];
+	const singular = params?.count === 1 ? messages[key + '.one'] : undefined;
+	let str = singular ?? messages[key] ?? translations.en[key] ?? key;
 	if (params) {
 		for (const [k, v] of Object.entries(params)) {
 			str = str.replace(`{${k}}`, String(v));

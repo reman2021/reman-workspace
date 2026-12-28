@@ -1,12 +1,13 @@
 import { findDashboardRoot } from '../core/identity';
 
-export function getDashboardCssColor(name: string): string {
-	const root = findDashboardRoot();
+export function getDashboardCssColor(name: string, source?: HTMLElement): string {
+	const root = findDashboardRoot(source);
 	if (!root) return '';
-	const value = getComputedStyle(root).getPropertyValue(name).trim();
-	if (!value) return '';
+	const style = root.ownerDocument.defaultView?.getComputedStyle(root);
+	if (!style) return '';
+	const value = style.getPropertyValue(name).trim() || style.getPropertyValue('--interactive-accent').trim() || style.color;
 
-	const canvas = document.createElement('canvas');
+	const canvas = root.ownerDocument.createElement('canvas');
 	canvas.width = canvas.height = 1;
 	const context = canvas.getContext('2d');
 	if (!context) return value;

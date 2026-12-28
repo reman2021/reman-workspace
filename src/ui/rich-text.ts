@@ -1,10 +1,6 @@
+import { keyboardAction } from './keyboard';
 import type { App } from 'obsidian';
-
-const LINKABLE_EXTENSIONS = new Set(['md', 'pdf', 'canvas', 'base', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'mp3', 'mp4', 'm4a', 'm4b', 'mov', 'mkv', 'avi']);
-
-function getSearchableFiles(app: App) {
-	return app.vault.getFiles().filter(file => !file.path.startsWith('.') && LINKABLE_EXTENSIONS.has(file.extension));
-}
+import { openLinkedFile } from './open-file';
 
 export function renderTextWithLinks(container: HTMLElement, text: string, app: App): void {
 	const parts = text.split(/(\[\[[^\]]+?\]\]|\[[^\]]+\]\([^)]+\))/g);
@@ -20,7 +16,7 @@ export function renderTextWithLinks(container: HTMLElement, text: string, app: A
 			continue;
 		}
 		if (part) {
-			container.appendChild(document.createTextNode(part));
+			container.appendChild(container.ownerDocument.createTextNode(part));
 		}
 	}
 }
@@ -59,21 +55,10 @@ function renderWikilink(container: HTMLElement, content: string, app: App): void
 		text: displayName,
 	});
 
+	keyboardAction(link, 'link');
 	link.addEventListener('click', (e) => {
 		e.stopPropagation();
-		const filePath = path.includes('.') ? path : `${path}.md`;
-		let file = app.vault.getFileByPath(filePath);
-		if (!file) {
-			const basename = path.split('/').pop()?.replace(/\.md$/, '') ?? '';
-			if (basename) {
-				file = getSearchableFiles(app).find(mf => mf.basename === basename) ?? null;
-			}
-		}
-		if (file) {
-			void app.workspace.getLeaf(false).openFile(file, {
-				eState: fragment ? { line: 0 } : undefined,
-			});
-		}
+		void openLinkedFile(app, path, link, fragment);
 	});
 }
 
@@ -82,8 +67,9 @@ function renderExternalLink(container: HTMLElement, text: string, url: string): 
 		cls: 'dashboard-external-link',
 		text: text,
 	});
+	keyboardAction(link, 'link');
 	link.addEventListener('click', (e) => {
 		e.stopPropagation();
-		window.open(url, '_blank');
+		link.ownerDocument.defaultView?.open(url, '_blank');
 	});
 }

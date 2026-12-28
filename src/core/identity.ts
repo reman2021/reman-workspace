@@ -19,7 +19,5 @@ export const BANNER_COLLAPSED_STORAGE_KEY = 'reman-workspace-banner-collapsed';
 export const LEGACY_BANNER_COLLAPSED_STORAGE_KEY = 'apex-dashboard-banner-collapsed';
 
 export function findDashboardRoot(source?: HTMLElement | null): HTMLElement | null {
-	const closest = source?.closest(DASHBOARD_ROOT_SELECTOR);
-	if (closest instanceof HTMLElement) return closest;
-	return document.querySelector<HTMLElement>(DASHBOARD_ROOT_SELECTOR);
+	return source?.closest<HTMLElement>(DASHBOARD_ROOT_SELECTOR) ?? null;
 }
