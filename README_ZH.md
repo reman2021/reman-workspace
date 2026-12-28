@@ -4,7 +4,7 @@
 
 **Reman Workspace** 是基于 [PandoraReads/apex-dashboard](https://github.com/PandoraReads/apex-dashboard) 定制的个人 Obsidian 工作台。它以一个主页集中承载备忘录、待办、笔记、文件入口、轻量数据库和可选数据追踪，不引入通用工作流引擎。
 
-插件 ID、GitHub 仓库名与建议本地检出目录均统一为 `reman-workspace`。
+插件 ID 和 GitHub 仓库名均为 `reman-workspace`。公共组件库联测默认从与 `reman-obsidian-ui/` 同级的 `obsidian-workspace/` 目录读取本项目。
 
 ## 核心功能
 
@@ -18,20 +18,20 @@
 
 ## 快速安装
 
-按 `package.json` 与 `manifest.json` 声明的环境版本安装依赖并构建发布产物：
+插件要求 Obsidian 1.8.7 或更高版本。从源码构建时，请使用 Node.js 22 或更高版本，并确保系统可运行 `tar`。
 
 ```sh
 npm ci
 npm run build
 ```
 
-将 `main.js`、`styles.css`、`manifest.json` 复制到：
+升级前先停用插件，保留 `data.json`、`usage-*.json`、主页笔记和历史备份。只将 `main.js`、`styles.css` 和 `manifest.json` 复制到以下目录。
 
 ```text
 <Vault>/.obsidian/plugins/reman-workspace/
 ```
 
-重新加载 Obsidian 并启用 **Reman Workspace**，再将 **Dashboard file** 设为已有主页的 Vault 相对路径且不带 `.md`，例如 `Home`。升级时保留现有 `data.json`、主页 Markdown 和历史备份。
+重新加载 Obsidian 并启用 **Reman Workspace**。在 **设置 → Reman Workspace → 数据文件 → 主页文件**（Dashboard file）中选择主页笔记，或填写库内相对路径，例如 `Home` 或 `Home.md`。修改路径后请重新打开工作台。
 
 ## 文档
 

@@ -4,7 +4,7 @@ Language: English | [简体中文](README_ZH.md)
 
 **Reman Workspace** is a focused personal workspace for Obsidian, derived from [PandoraReads/apex-dashboard](https://github.com/PandoraReads/apex-dashboard). It keeps memos, todos, notes, file access, lightweight databases and optional tracking on one home page without introducing a general workflow engine.
 
-The plugin ID, GitHub repository and recommended local checkout directory are all named `reman-workspace`.
+The GitHub repository and plugin ID are both `reman-workspace`. By default, the shared UI integration tests look for this project in `obsidian-workspace/` alongside `reman-obsidian-ui/`.
 
 ## Core features
 
@@ -18,20 +18,20 @@ The plugin ID, GitHub repository and recommended local checkout directory are al
 
 ## Quick install
 
-Install dependencies and build the release artifacts with the versions declared by `package.json` and `manifest.json`:
+The plugin requires Obsidian 1.8.7 or later. To build from source, use Node.js 22 or later and make sure `tar` is available.
 
 ```sh
 npm ci
 npm run build
 ```
 
-Copy `main.js`, `styles.css` and `manifest.json` to:
+When upgrading, disable the plugin first and keep `data.json`, `usage-*.json`, your dashboard note and backups. Copy only `main.js`, `styles.css` and `manifest.json` to the plugin directory.
 
 ```text
 <Vault>/.obsidian/plugins/reman-workspace/
 ```
 
-Reload Obsidian, enable **Reman Workspace**, then set **Dashboard file** to an existing Vault-relative path without `.md`, such as `Home`. Keep existing `data.json`, dashboard Markdown and historical backup files when upgrading.
+Reload Obsidian and enable **Reman Workspace**. Under **Settings → Reman Workspace → Data files → Dashboard file**, select a dashboard note or enter its vault-relative path, such as `Home` or `Home.md`. Reopen the dashboard after changing the path.
 
 ## Documentation
 
