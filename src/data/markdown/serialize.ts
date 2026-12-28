@@ -1,6 +1,30 @@
 import type { DashboardData } from '../../core/types';
 
-export function serialize(data: DashboardData): string {
+import { formatTasks } from './task-blocks';
+import { encodeBody } from './blocks';
+import { markdownSources, originalActions, parse } from './parse';
+import { preserveMarkdown } from './preserve';
+
+export function serialize(data: DashboardData, source = markdownSources.get(data), actions = originalActions.get(data)): string {
+	const next = format(data);
+	if (!source?.trim()) return next;
+	const previous = parse(source);
+	const origins = data.quickActions.map(action => actions?.indexOf(action) ?? -1);
+	return preserveMarkdown(source, previous, format(previous), data, next, origins);
+}
+
+// 比较可写入的字段，避免把可选默认值、对象键顺序或旧天气数据误判为冲突。
+export function matchesDashboard(draft: DashboardData, parsed: DashboardData): boolean {
+	if (format(draft) !== format(parsed)) return false;
+	return draft.columns.every((col, i) => col.cards.every((card, j) => {
+		const saved = parsed.columns[i]?.cards[j];
+		return saved && card.title === saved.title && card.body === saved.body && card.blockquote === saved.blockquote
+			&& card.tasks.length === saved.tasks.length && card.tasks.every((task, k) =>
+				task.text === saved.tasks[k]?.text && task.checked === saved.tasks[k]?.checked && task.reminder === saved.tasks[k]?.reminder);
+	}));
+}
+
+function format(data: DashboardData): string {
 	const lines: string[] = [];
 
 	lines.push('---');
@@ -10,10 +34,10 @@ export function serialize(data: DashboardData): string {
 	lines.push(`  quote: "${escapeYamlString(data.banner.quote)}"`);
 	lines.push(`  author: "${escapeYamlString(data.banner.author)}"`);
 	if (data.banner.image) {
-		lines.push(`  image: "${data.banner.image}"`);
+		lines.push(`  image: "${escapeYamlString(data.banner.image)}"`);
 	}
 	if (data.banner.quoteColor) {
-		lines.push(`  quoteColor: "${data.banner.quoteColor}"`);
+		lines.push(`  quoteColor: "${escapeYamlString(data.banner.quoteColor)}"`);
 	}
 	if (data.banner.quoteLibraryPath) {
 		lines.push(`  quoteLibraryPath: "${escapeYamlString(data.banner.quoteLibraryPath)}"`);
@@ -37,7 +61,7 @@ export function serialize(data: DashboardData): string {
 		for (const action of data.quickActions) {
 			lines.push(`  - name: "${escapeYamlString(action.name)}"`);
 			lines.push(`    icon: "${escapeYamlString(action.icon)}"`);
-			lines.push(`    type: ${action.type}`);
+			lines.push(`    type: ${yamlWord(action.type)}`);
 			lines.push(`    target: "${escapeYamlString(action.target)}"`);
 		}
 	}
@@ -58,10 +82,10 @@ export function serialize(data: DashboardData): string {
 
 	lines.push('columns:');
 	for (const col of data.columns) {
-		lines.push(`  - name: ${col.name}`);
-		lines.push(`    color: "${col.color}"`);
+		lines.push(`  - name: "${escapeYamlString(col.name)}"`);
+		lines.push(`    color: "${escapeYamlString(col.color)}"`);
 		if (col.sectionType) {
-			lines.push(`    type: ${col.sectionType}`);
+			lines.push(`    type: ${yamlWord(col.sectionType)}`);
 		}
 		if (col.todoSources) {
 			lines.push('    todoSources:');
@@ -87,8 +111,8 @@ export function serialize(data: DashboardData): string {
 		if (col.libraryConfig) {
 			lines.push('    library:');
 			const lc = col.libraryConfig;
-			lines.push(`      viewMode: ${lc.viewMode}`);
-			lines.push(`      sortBy: "${lc.sortBy}"`);
+			lines.push(`      viewMode: ${yamlWord(lc.viewMode)}`);
+			lines.push(`      sortBy: "${escapeYamlString(lc.sortBy)}"`);
 			lines.push(`      sortDesc: ${lc.sortDesc}`);
 			if (lc.kanbanGroupBy) {
 				lines.push(`      kanbanGroupBy: "${escapeYamlString(lc.kanbanGroupBy)}"`);
@@ -98,9 +122,9 @@ export function serialize(data: DashboardData): string {
 			}
 			if (lc.quickDateFilter) {
 				lines.push(`      quickDateFilter:`);
-				lines.push(`        property: "${lc.quickDateFilter.property}"`);
-				lines.push(`        start: "${lc.quickDateFilter.start}"`);
-				lines.push(`        end: "${lc.quickDateFilter.end}"`);
+				lines.push(`        property: "${escapeYamlString(lc.quickDateFilter.property)}"`);
+				lines.push(`        start: "${escapeYamlString(lc.quickDateFilter.start)}"`);
+				lines.push(`        end: "${escapeYamlString(lc.quickDateFilter.end)}"`);
 			}
 			if (lc.tableColumns !== undefined) {
 				lines.push(`      tableColumns: [${lc.tableColumns.map(column => `"${escapeYamlString(column)}"`).join(', ')}]`);
@@ -115,8 +139,8 @@ export function serialize(data: DashboardData): string {
 						lines.push('          values: []');
 					}
 					if (filter.dateRange) {
-						if (filter.dateRange.start) lines.push(`          dateStart: "${filter.dateRange.start}"`);
-						if (filter.dateRange.end) lines.push(`          dateEnd: "${filter.dateRange.end}"`);
+						if (filter.dateRange.start) lines.push(`          dateStart: "${escapeYamlString(filter.dateRange.start)}"`);
+						if (filter.dateRange.end) lines.push(`          dateEnd: "${escapeYamlString(filter.dateRange.end)}"`);
 					}
 				}
 			}
@@ -130,9 +154,11 @@ export function serialize(data: DashboardData): string {
 		lines.push(`## ${column.name}`);
 		lines.push('');
 
-
-
 		for (const card of column.cards) {
+			if ([card.title, card.id, card.url, card.wikiLink, card.color, card.dueDate, card.archivedAt,
+				card.coverImage, card.trackerConfig?.key, card.trackerConfig?.style].some(value => value && /[\r\n]/.test(value))) {
+				throw new Error('Multiline card field');
+			}
 			if (card.type === 'weather' && card.legacyMarkdown) {
 				lines.push(card.legacyMarkdown, '');
 				continue;
@@ -202,33 +228,27 @@ export function serialize(data: DashboardData): string {
 			if (card.gridRow > 0) {
 				lines.push(`grow: ${card.gridRow}`);
 			}
-		if (card.weatherConfig) {
-			const wc = card.weatherConfig;
-			lines.push(`lat: ${wc.latitude}`);
-			lines.push(`lon: ${wc.longitude}`);
-			lines.push(`city: "${escapeYamlString(wc.cityName)}"`);
-		}
+			if (card.weatherConfig) {
+				const wc = card.weatherConfig;
+				lines.push(`lat: ${wc.latitude}`);
+				lines.push(`lon: ${wc.longitude}`);
+				lines.push(`city: "${escapeYamlString(wc.cityName)}"`);
+			}
 
-		if (card.trackerConfig) {
-			const tc = card.trackerConfig;
-			lines.push(`track: ${tc.key}`);
-			lines.push(`days: ${tc.days}`);
-			lines.push(`style: ${tc.style}`);
-		}
+			if (card.trackerConfig) {
+				const tc = card.trackerConfig;
+				lines.push(`track: ${tc.key}`);
+				lines.push(`days: ${tc.days}`);
+				lines.push(`style: ${tc.style}`);
+			}
 
 			if (card.blockquote) {
-				lines.push(`> ${card.blockquote}`);
+				for (const line of card.blockquote.split('\n')) lines.push('> ' + line);
 			}
 
-			if (card.tasks.length > 0) {
-				for (const task of card.tasks) {
-					let taskLine = `- [${task.checked ? 'x' : ' '}] ${task.text}`;
-					if (task.reminder) taskLine += ` ⏰ ${task.reminder}`;
-					lines.push(taskLine);
-				}
-			}
+			for (const group of formatTasks(card.tasks)) lines.push(...group);
 
-			const bodyLines = card.body.trim();
+			const bodyLines = encodeBody(card.body);
 			if (bodyLines) {
 				if (card.tasks.length > 0 || card.blockquote || card.url || card.wikiLink) {
 					lines.push('');
@@ -244,6 +264,10 @@ export function serialize(data: DashboardData): string {
 }
 
 
+function yamlWord(value: string): string {
+	return /^[a-z]+$/.test(value) && !/^(true|false|null)$/.test(value) ? value : JSON.stringify(value);
+}
+
 function escapeYamlString(str: string): string {
-	return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+	return JSON.stringify(String(str)).slice(1, -1);
 }

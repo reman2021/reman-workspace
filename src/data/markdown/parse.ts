@@ -1,3 +1,5 @@
+import { taskBlocks } from './task-blocks';
+import { trackingDays } from '../../features/tracking/days';
 import { parseTodoSources } from '../../features/todo-source/model';
 import { normalizeTableColumns } from '../../features/library/table-columns';
 import { formatValue } from '../../utils/value';
@@ -16,9 +18,10 @@ import type {
 } from '../../core/types';
 import { parse as parseYaml } from 'yaml';
 
-const KNOWN_METADATA_KEYS = new Set(['id', 'link', 'progress', 'due', 'streak', 'type', 'color', 'cover', 'archived', 'archivedAt', 'width', 'size', 'lat', 'lon', 'city', 'track', 'days', 'cols', 'rows', 'gcol', 'grow', 'style']);
+import { afterHeading, cardLines, decodeBodyLine, frontmatterRange, heading, metadataLine, splitBlocks } from './blocks';
 
-const REMINDER_REGEX = /\s*⏰\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s*$/;
+export const originalActions = new WeakMap<DashboardData, QuickAction[]>();
+export const markdownSources = new WeakMap<DashboardData, string>();
 
 const DEFAULT_BANNER: BannerData = {
 	quote: 'The mind is everything. What you think you become.',
@@ -34,34 +37,63 @@ const DEFAULT_COLUMNS = [
 ];
 
 export function parse(markdown: string): DashboardData {
-	const { frontmatter, body } = splitFrontmatter(markdown);
+	return parseParts(splitFrontmatter(markdown), markdown);
+}
+
+// 只有同步入口需要判定文件用途。通用解析器仍可用于预览旧格式片段。
+export function parseDashboardFile(markdown: string): DashboardData | null {
+	try {
+		const parts = splitFrontmatter(markdown);
+		const { frontmatter: fm, body } = parts;
+		if (markdown.trim() && fm.dashboard !== true) {
+			// 旧版无标记主页必须同时具备分区定义、对应标题和工作台专有结构。
+			if ('dashboard' in fm || !Array.isArray(fm.columns) || !fm.columns.length) return null;
+			const sections = splitByH2(body);
+			const defs: unknown[] = fm.columns;
+			if (sections.length !== defs.length || !defs.every((item, i) =>
+				item && typeof item === 'object' && 'name' in item && item.name === sections[i]?.heading
+				&& ('type' in item || 'color' in item))) return null;
+			if (!fm.banner && !fm.quickActions && !fm.quickLinks &&
+				!sections.some(section => /^###\s+.+$/m.test(section.content) && /^id:[ \t]*\S/m.test(section.content))) return null;
+		}
+		return parseParts(parts, markdown);
+	} catch {
+		return null;
+	}
+}
+
+function parseParts({ frontmatter, body }: ReturnType<typeof splitFrontmatter>, source: string): DashboardData {
 	const banner = parseBanner(frontmatter);
 	const quickActions = parseQuickActions(frontmatter);
 	const quickActionOrder = parseQuickActionOrder(frontmatter);
 	const columnDefs = parseColumnDefs(frontmatter);
 	const columns = parseColumns(body, columnDefs);
+	// 先保留整份文件的显式 ID，再为旧卡片确定性地分配空闲 ID。
+	const cards = columns.flatMap(column => column.cards);
+	const used = new Set(cards.map(card => card.id).filter(Boolean));
+	const next = new Map<string, number>();
+	for (const card of cards) {
+		if (card.id) continue;
+		const base = generateId(card.title, card.column);
+		let suffix = next.get(base) ?? 2;
+		let id = base;
+		while (used.has(id)) id = base + '-' + suffix++;
+		card.id = id;
+		next.set(base, suffix);
+		used.add(id);
+	}
 
 	const data: DashboardData = { banner, quickActions, columns };
 	if (quickActionOrder) data.quickActionOrder = quickActionOrder;
 	const hiddenPresets = parseHiddenPresets(frontmatter);
 	if (hiddenPresets) data.hiddenPresets = hiddenPresets;
+	markdownSources.set(data, source);
+	originalActions.set(data, [...quickActions]);
 	return data;
 }
 
 function splitFrontmatter(markdown: string): { frontmatter: Record<string, unknown>; body: string } {
-	const trimmed = markdown.trimStart();
-	if (!trimmed.startsWith('---')) {
-		return { frontmatter: {}, body: trimmed };
-	}
-
-	const end = trimmed.indexOf('---', 3);
-	if (end === -1) {
-		return { frontmatter: {}, body: trimmed };
-	}
-
-	const yaml = trimmed.slice(3, end).trim();
-	const body = trimmed.slice(end + 3).trim();
-
+	const { yaml, body } = frontmatterRange(markdown);
 	return { frontmatter: (parseYaml(yaml) ?? {}) as Record<string, unknown>, body };
 }
 
@@ -156,18 +188,18 @@ function parseHeatmapItems(raw: Array<Record<string, unknown>>): import('../../c
 		id: formatValue(item.id ?? ''),
 		key: formatValue(item.key ?? ''),
 		label: formatValue(item.label ?? item.key ?? ''),
-		days: typeof item.days === 'number' ? item.days : 30,
+		days: trackingDays(item.days, 30),
 		color: item.color ? formatValue(item.color) : undefined,
 	})).filter(item => item.id && item.key);
 }
 
 function parseColumns(body: string, defs: Array<{ name: string; color: string; sectionType?: string; libraryConfig?: LibraryConfig; heatmapItems?: import('../../core/types').HeatmapItem[]; heatmapLayout?: 'column' | 'row'; todoSources?: import('../../core/types').TodoSourceConfig }>): DashboardColumn[] {
 	const sections = splitByH2(body);
-	const defMap = new Map(defs.map(d => [d.name, d]));
+	// 旧文件可能存在同名分区，按出现顺序各取一次配置。
 	const usedDefIndices = new Set<number>();
 
 	return sections.map((section, sectionIdx) => {
-		let def = defMap.get(section.heading);
+		let def = defs.find((item, index) => item.name === section.heading && !usedDefIndices.has(index));
 		if (!def && sectionIdx < defs.length && !usedDefIndices.has(sectionIdx)) {
 			def = defs[sectionIdx];
 		}
@@ -175,7 +207,7 @@ function parseColumns(body: string, defs: Array<{ name: string; color: string; s
 			const defIdx = defs.indexOf(def);
 			usedDefIndices.add(defIdx);
 		}
-		const cards = parseCards(section.content, section.heading);
+		const cards = parseCards(section.content, section.heading, (def?.sectionType ?? section.heading.toLowerCase()) === 'memo');
 		return {
 			name: section.heading,
 			color: def?.color ?? '#6366f1',
@@ -254,51 +286,23 @@ function parseLibraryConfig(raw: Record<string, unknown>): LibraryConfig {
 			: undefined,
 	};
 }
-function splitByH2(body: string): Array<{ heading: string; content: string }> {
-	const lines = body.split('\n');
-	const sections: Array<{ heading: string; content: string }> = [];
-	let current: { heading: string; lines: string[] } | null = null;
-
-	for (const line of lines) {
-		if (line.startsWith('## ')) {
-			if (current) {
-				sections.push({ heading: current.heading, content: current.lines.join('\n').trim() });
-			}
-			current = { heading: line.slice(3).trim(), lines: [] };
-		} else if (current) {
-			current.lines.push(line);
-		}
-	}
-
-	if (current) {
-		sections.push({ heading: current.heading, content: current.lines.join('\n').trim() });
-	}
-
-	return sections;
+function splitByH2(body: string) {
+	return splitBlocks(body, 2).slice(1).map(raw => ({ heading: heading(raw), content: afterHeading(raw) }));
 }
 
-function parseCards(content: string, columnName: string): DashboardCard[] {
-	const blocks = splitByH3(content);
-	return blocks.map(block => parseCard(block, columnName));
+function parseCards(content: string, columnName: string, memo: boolean): DashboardCard[] {
+	return splitBlocks(content, 3).slice(1).map(raw => parseCard(raw, columnName, memo));
 }
 
-function splitByH3(content: string): Array<{ title: string; body: string; rawMarkdown: string }> {
-	const headings = Array.from(content.matchAll(/^### (.+)\r?$/gm));
-	return headings.map((heading, index) => {
-		const rawMarkdown = content.slice(heading.index, headings[index + 1]?.index ?? content.length).trimEnd();
-		return { title: heading[1]!.trim(), body: rawMarkdown.slice(heading[0].length).trim(), rawMarkdown };
-	});
-}
-
-function parseCard(block: { title: string; body: string; rawMarkdown: string }, columnName: string): DashboardCard {
-	const { metadata, tasks, blockquote, cleanBody } = extractCardParts(block.body);
+function parseCard(raw: string, columnName: string, memo: boolean): DashboardCard {
+	const { metadata, tasks, blockquote, cleanBody } = extractCardParts(afterHeading(raw), memo);
 	const cardType = detectCardType(tasks, blockquote, metadata);
 	const weatherConfig = cardType === 'weather' ? parseWeatherConfig(metadata) : undefined;
 	const trackerConfig = cardType === 'tracker' ? parseTrackerConfig(metadata) : undefined;
 
 	return {
-		id: metadata.id ?? generateId(block.title, columnName),
-		title: block.title,
+		id: metadata.id ?? '',
+		title: heading(raw),
 		type: cardType,
 		column: columnName,
 		body: cleanBody,
@@ -319,57 +323,47 @@ function parseCard(block: { title: string; body: string; rawMarkdown: string }, 
 		gridRows: parseInt(metadata.rows ?? '0', 10) || 0,
 		gridCol: parseInt(metadata.gcol ?? '0', 10) || 0,
 		gridRow: parseInt(metadata.grow ?? '0', 10) || 0,
-		legacyMarkdown: cardType === 'weather' ? block.rawMarkdown : undefined,
+		legacyMarkdown: cardType === 'weather' ? raw.trimEnd() : undefined,
 			weatherConfig,
 			trackerConfig,
 	};
 }
 
-function extractCardParts(body: string): {
-	metadata: Record<string, string>;
-	tasks: TaskItem[];
-	blockquote: string;
-	cleanBody: string;
-} {
-	const lines = body.split('\n');
+function extractCardParts(body: string, memo: boolean) {
 	const metadata: Record<string, string> = {};
 	const tasks: TaskItem[] = [];
 	const bodyLines: string[] = [];
-	let blockquote = '';
-
-	for (const line of lines) {
-		const trimmed = line.trim();
-
-		const kvMatch = trimmed.match(/^(\w+):\s*(.+)$/);
-		if (kvMatch && kvMatch[1] && kvMatch[2] && KNOWN_METADATA_KEYS.has(kvMatch[1])) {
-			metadata[kvMatch[1]] = kvMatch[2];
-			continue;
-		}
-
-		const taskMatch = trimmed.match(/^- \[([ xX])\]\s*(.+)$/);
-		if (taskMatch && taskMatch[1] && taskMatch[2]) {
-			let taskText = taskMatch[2];
-			let taskReminder: string | undefined;
-			const reminderMatch = taskText.match(REMINDER_REGEX);
-			if (reminderMatch) {
-				taskText = taskText.replace(REMINDER_REGEX, '');
-				taskReminder = reminderMatch[1];
-			}
-			tasks.push({ checked: taskMatch[1] !== ' ', text: taskText, reminder: taskReminder });
-			continue;
-		}
-
-		if (trimmed.startsWith('> ')) {
-			blockquote += (blockquote ? '\n' : '') + trimmed.slice(2);
-			continue;
-		}
-
-		if (trimmed) {
-			bodyLines.push(trimmed);
-		}
+	const quotes: string[] = [];
+	const { lines } = cardLines(body);
+	let start = 0;
+	for (; start < lines.length; start++) {
+		const pair = metadataLine(lines[start]!);
+		if (!pair) break;
+		if (pair[0] === 'id' && metadata.id) throw new Error('Multiple card IDs');
+		metadata[pair[0]] = pair[1];
 	}
-
-	return { metadata, tasks, blockquote, cleanBody: bodyLines.join('\n') };
+	const content = lines.slice(start);
+	const { blocks, hidden } = taskBlocks(content);
+	for (let i = 0; i < content.length; i++) {
+		const line = content[i]!;
+		const block = (!memo || metadata.type === 'task') && blocks.get(i);
+		if (block) {
+			tasks.push(...block.tasks);
+			i = block.end - 1;
+			continue;
+		}
+		if (hidden[i]) {
+			bodyLines.push(line);
+			continue;
+		}
+		if (line.startsWith('> ') && !bodyLines.length) {
+			quotes.push(line.slice(2));
+			continue;
+		}
+		if (line || bodyLines.length) bodyLines.push(decodeBodyLine(line));
+	}
+	while (bodyLines[bodyLines.length - 1] === '') bodyLines.pop();
+	return { metadata, tasks, blockquote: quotes.join('\n'), cleanBody: bodyLines.join('\n') };
 }
 
 function detectCardType(
@@ -465,7 +459,7 @@ function parseTrackerConfig(metadata: Record<string, string>): TrackerConfig {
 	const style = metadata.style ?? 'line';
 	return {
 		key: metadata.track ?? '',
-		days: parseInt(metadata.days ?? '14', 10) || 14,
+		days: trackingDays(metadata.days, 14),
 		style: style === 'heatmap' || style === 'bar' ? style : 'line',
 	};
 }

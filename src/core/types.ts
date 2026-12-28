@@ -1,10 +1,22 @@
 import type { Language } from './i18n';
 
+export interface UsageItem {
+	name: string;
+	/** Empty for manually maintained items. */
+	key: string;
+	lisaDisplay?: 'remaining' | 'used';
+	remaining?: number;
+	unit?: string;
+	limit?: number;
+}
+
 export interface DashboardSettings {
 	dashboardFile: string;
+	calendarFile: string;
 	dashboardTitle: string;
 	openDashboardOnStartup: boolean;
 	recentDocCount: number;
+	usageItems: UsageItem[];
 	language: Language;
 	/** @deprecated Retained only so older settings files deserialize safely. */
 	stylePreset: string;
@@ -13,9 +25,11 @@ export interface DashboardSettings {
 
 export const DEFAULT_SETTINGS: DashboardSettings = {
 	dashboardFile: 'dashboard',
+	calendarFile: 'Calendar.md',
 	dashboardTitle: '',
 	openDashboardOnStartup: false,
 	recentDocCount: 5,
+	usageItems: [],
 	language: 'en',
 	stylePreset: 'default',
 	taskTemplates: [],
@@ -75,6 +89,18 @@ export interface TrackerDataPoint {
 }
 
 export interface TaskItem {
+	// 仅描述手写任务的排版和附属行，不写入 YAML。
+	markdown?: {
+		indent: string;
+		depth: number;
+		gap: string;
+		trailing: string;
+		upper: boolean;
+		reminderGap?: string;
+		leading?: string[];
+		notes: string[];
+		tail: string[];
+	};
 	text: string;
 	checked: boolean;
 	reminder?: string;

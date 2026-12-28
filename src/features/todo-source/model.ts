@@ -1,3 +1,4 @@
+import { markdownRegions } from '../../core/markdown-regions';
 import type { TodoSourceConfig, TodoSourceOptions } from '../../core/types';
 
 export type SourceState = ' ' | '/' | 'x' | 'X' | '-';
@@ -58,22 +59,12 @@ function plainHeading(text: string): string { return text.replace(/[*_`]/g, '').
 export function readSourceTasks(content: string, path: string, heading = ''): SourceSnapshot {
 	const target = plainHeading(heading);
 	const snapshot: SourceSnapshot = { path, content, heading, tasks: [], sectionFound: !target };
-	let frontmatter = content.startsWith('---\n') || content.startsWith('---\r\n');
-	let fence = '', fenceLength = 0, comment = false, scopeDepth = 0;
+	const { skip } = markdownRegions(true);
+	let scopeDepth = 0;
 	const headings: Array<{ level: number; text: string }> = [];
 	Array.from(content.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/g)).forEach((match, lineNumber) => {
 		const line = match[0].replace(/[\r\n]+$/, '');
-		if (frontmatter) { if (lineNumber > 0 && /^(---|\.\.\.)\s*$/.test(line)) frontmatter = false; return; }
-		if (comment) { if (line.includes('-->')) comment = false; return; }
-		const boundary = line.match(/^ {0,3}(`{3,}|~{3,})/);
-		if (boundary) {
-			const marker = boundary[1]!;
-			if (!fence) { fence = marker[0]!; fenceLength = marker.length; }
-			else if (marker[0] === fence && marker.length >= fenceLength && !line.slice(boundary[0].length).trim()) fence = '';
-			return;
-		}
-		if (fence) return;
-		if (/^\s*<!--/.test(line)) { comment = !line.includes('-->'); return; }
+		if (skip(line)) return;
 		const section = line.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
 		if (section) {
 			const level = section[1]!.length, title = plainHeading(section[2]!);
