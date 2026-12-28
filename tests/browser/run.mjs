@@ -1,18 +1,41 @@
+import { checkCardInteractions } from './card-interactions.mjs';
+import { checkFileLifecycle } from './file-lifecycle.mjs';
+import { checkContentIntegrity } from './content-integrity.mjs';
+import { checkMarkdownSafety } from './markdown-safety.mjs';
+import { checkEditProtection } from './edit-protection.mjs';
+import { checkTouchAndMotion } from './touch-motion.mjs';
+import { checkActionMenus } from './action-menus.mjs';
+import { checkLiveRefresh } from './live-refresh.mjs';
+import { checkIsolation } from './isolation.mjs';
+import { checkRefresh } from './refresh.mjs';
+import { checkLibraryRefresh } from './library-refresh.mjs';
+import { checkReliability } from './reliability.mjs';
+import { checkSubmission } from './submission.mjs';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
+import { checkPopupLayout } from './popups.mjs';
+import { checkPaneLayout } from './panes.mjs';
+import { checkEditing, checkFailedCellSave } from './editing.mjs';
+import { checkCalendar } from './calendar.mjs';
+import { checkPreferences } from './preferences.mjs';
+import { checkInteraction } from './interaction.mjs';
+import { checkHierarchy, checkScrollbarHover } from './hierarchy.mjs';
+import { checkAccessibility } from './accessibility.mjs';
+import { checkFeedback, checkTodoCheckboxes, checkTodoRows } from './feedback.mjs';
 import { readFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 
 await mkdir('.test-output', { recursive: true });
-const result = await build({ entryPoints: ['tests/support/browser-entry.js'], bundle: true, platform: 'browser', format: 'iife', write: false, alias: { obsidian: './tests/support/obsidian-stub.js' } });
+const result = await build({ entryPoints: ['tests/support/browser-entry.js'], bundle: true, platform: 'browser', external: ['node:*'], format: 'iife', write: false, alias: { obsidian: './tests/support/obsidian-stub.js' } });
 const script = result.outputFiles[0].text;
 const styles = await readFile('styles.css', 'utf8');
 assert.doesNotMatch(styles, /transition:\s*all\b/);
-assert.match(styles, /--db-radius-control:\s*2px/);
-assert.match(styles, /--db-radius-card:\s*3px/);
-assert.match(styles, /--db-radius-panel:\s*4px/);
+for (const [name, size] of [['control', 2], ['card', 3], ['panel', 4]]) {
+	assert.ok(styles.includes(`--rm-radius-${name}: ${size}px`));
+	assert.ok(styles.includes(`--db-radius-${name}: var(--rm-radius-${name})`));
+}
 assert.match(styles, /dashboard-card-reorder-handle:focus-visible/);
 let fixture = await readFile('tests/fixtures/dashboard.md', 'utf8');
 fixture = fixture.replace('  images: ["https://example.com/banner.png", "Assets/banner.png"]', '  images: []');
@@ -30,7 +53,8 @@ Second memo line 6
 
 ### Third memo
 id: memo-3
-Third memo
+1.课题组打卡 2.交行
+3.必应 4.WB
 
 ### Fourth memo
 id: memo-4
@@ -45,7 +69,25 @@ Fifth memo
 fixture += '\n### Fitness tracker\nid: tracker-1\ntype: tracker\ntrack: fitness\ndays: 7\n';
 const html = `<!doctype html><html><head><meta charset="utf-8"><style>
 :root { --font-interface: system-ui; --font-text: system-ui; --background-primary: #fff; --background-secondary: #f4f4f4; --background-modifier-hover: #e7e7ee; --background-modifier-border: #ddd; --text-normal: #252525; --text-muted: #666; --text-faint: #999; --text-accent: #514acb; --text-on-accent: #fff; --text-error: #c9363e; --interactive-accent: #6366f1; }
-body { margin:0; font:14px system-ui; } * { box-sizing:border-box; } button,input,textarea,select { font:inherit; } [hidden] { display:none!important; } .modal-container {position:fixed;inset:0;z-index:500;display:flex;align-items:center;justify-content:center;} .modal-bg {position:absolute;inset:0;} .modal {position:relative;background:var(--background-primary);border:1px solid #aaa;padding:24px;border-radius:12px;} .modal-close-button {position:absolute;right:10px;top:10px;cursor:pointer;} .modal-content {margin-top:24px;} .setting-item {display:flex;justify-content:space-between;gap:10px;padding:6px;} .setting-item button {margin-left:6px;}
+body { margin:0; font:14px system-ui; } * { box-sizing:border-box; } button,input,textarea,select { font:inherit; } [hidden] { display:none!important; }
+.modal-container {position:fixed;inset:0;z-index:500;display:flex;align-items:center;justify-content:center;}
+.modal-bg {position:absolute;inset:0;background:rgb(0 0 0 / 30%);}
+/* The simulated host exposes icon names without the Obsidian SVG renderer. */
+.rm-icon[data-icon="chevron-left"]::before {content:"‹";font-size:1.25em;}
+.rm-icon[data-icon="chevron-right"]::before {content:"›";font-size:1.25em;}
+:is(.rm-icon,.db-cal-add-hint)[data-icon="plus"]::before {content:"+";font-size:1.25em;}
+.rm-icon[data-icon="calendar-days"]::before {content:"▦";font-size:1.25em;}
+[data-icon="lucide-flag"]::before {content:"⚑";}
+[data-icon="lucide-star"]::before {content:"☆";}
+[data-icon="lucide-clock"]::before {content:"◷";}
+[data-icon="lucide-calendar-days"]::before {content:"▦";}
+.db-cal-chevron::before {content:"⌄";}
+.db-cal-grip::before {content:"⠿";}
+.modal {position:relative;display:flex;flex-direction:column;width:580px;max-width:95vw;max-height:90vh;color:var(--text-normal);background:var(--background-primary);border:1px solid #aaa;padding:24px;border-radius:12px;}
+.modal-close-button {position:absolute;right:10px;top:10px;cursor:pointer;color:var(--text-muted);}
+.modal-header {padding-right:20px;} .modal-title {font-size:19px;font-weight:600;}
+.theme-dark .modal-title {font-size:17px;} .theme-dark .modal {padding:20px;}
+.modal-content {margin-top:24px;overflow:auto;} .setting-item {display:flex;justify-content:space-between;gap:10px;padding:6px;} .setting-item button {margin-left:6px;} .setting-item-control {display:flex;align-items:center;} .setting-item-heading {font-weight:600;margin-top:6px;} .setting-item-description {color:var(--text-muted);font-size:.9em;} .dashboard-usage-help::before {content:'ⓘ';} [data-icon=folder-open]::before {content:'▤';}
 body { --input-placeholder-color: var(--text-faint); }
 input[type=color] { appearance: none; width: 26px; height: 22px; background: transparent; border: none; padding: 0; }
 input[type=color]::-webkit-color-swatch-wrapper { padding: 2px; }
@@ -64,6 +106,29 @@ try {
 	page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
 	await page.goto(`http://127.0.0.1:${server.address().port}`);
 	await page.waitForSelector('[data-card-id=tracker-1] canvas');
+	await checkCardInteractions(page);
+	await checkFileLifecycle(page);
+	await checkContentIntegrity(page);
+	await checkIsolation(page);
+	await checkTouchAndMotion(page);
+	await checkActionMenus(page);
+	await checkEditProtection(page);
+	await checkMarkdownSafety(page);
+	await checkLiveRefresh(page);
+	await checkLibraryRefresh(page);
+	await checkRefresh(page);
+	await checkSubmission(page);
+	await checkReliability(page);
+	await checkPreferences(page);
+	await checkInteraction(page);
+	await checkHierarchy(page);
+	await checkScrollbarHover(page.url(), chromium, executablePath);
+	await checkAccessibility(page);
+	await checkEditing(page);
+	await checkFeedback(page);
+	await checkPopupLayout(page);
+	await checkPaneLayout(page);
+	await checkCalendar(page);
 	// Simulate the host's type-specific/focused input rules, absent from the test double.
 	await page.addStyleTag({ content: '.modal input[type="text"] { background: #ff00ff !important; } .modal input[type="text"]:focus { background: #00ffff !important; }' });
 	const fieldAudit = await page.evaluate(() => {
@@ -79,6 +144,17 @@ try {
 			document.body.style.setProperty('--background-secondary', mode === 'dark' ? '#292929' : '#f4f4f4');
 			document.body.style.setProperty('--text-normal', mode === 'dark' ? '#eeeeee' : '#252525');
 			const banner = new window.core.BannerEditModal(dashboard.app, dashboard.view.sync.getData().banner, () => {}); banner.open();
+			const native = new window.core.Modal(dashboard.app);
+			native.titleEl.setText('编辑横幅');
+			native.open();
+			for (const selector of ['.modal', '.modal-bg', '.modal-header', '.modal-title', '.modal-close-button', '.modal-content']) {
+				const style = modal => getComputedStyle(modal.containerEl.querySelector(selector));
+				const actual = style(banner), expected = style(native);
+				for (const property of ['font', 'color', 'backgroundColor', 'border', 'borderRadius', 'boxShadow', 'margin', 'padding', 'overflow', 'maxHeight', 'width']) {
+					if (actual[property] !== expected[property]) errors.push([mode, selector, property, actual[property], expected[property]]);
+				}
+			}
+			native.close();
 			const fields = [...banner.contentEl.querySelectorAll('input[type=text], textarea')];
 			const background = getComputedStyle(fields[0]).backgroundColor;
 			for (const field of fields) {
@@ -211,7 +287,7 @@ try {
 		memo: document.querySelector('[data-column="Memo"]').getBoundingClientRect().height,
 	}));
 	assert.ok(emptyMetrics.empty.className.includes('dashboard-section-row--empty') && emptyMetrics.empty.height < 100);
-	assert.equal(emptyMetrics.memo, 200);
+	assert.equal(emptyMetrics.memo, 169);
 	assert.equal(await page.locator('[data-column="Memo"] .dashboard-card-reorder-handle').count(), 5);
 	assert.equal(await page.locator('[data-column="Todo"] .dashboard-card-reorder-handle').count(), 0);
 	assert.deepEqual(await page.locator('[data-column="Memo"] .dashboard-card-reorder-handle').evaluateAll(handles => handles.map(handle => ({
@@ -220,11 +296,14 @@ try {
 		touchAction: getComputedStyle(handle).touchAction,
 	}))), Array.from({ length: 5 }, () => ({ icon: 'grip-vertical', labelled: true, touchAction: 'none' })));
 	const reorderHandle = page.locator('[data-column="Memo"] .dashboard-card-reorder-handle').first();
+	assert.equal(await reorderHandle.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+	await page.keyboard.press('Tab');
 	await reorderHandle.focus();
+	assert.equal(await reorderHandle.getAttribute('title'), null);
 	assert.deepEqual(await reorderHandle.evaluate(handle => {
 		const style = getComputedStyle(handle);
 		return { border: style.borderTopWidth, background: style.backgroundColor, shadow: style.boxShadow, outline: style.outlineStyle };
-	}), { border: '0px', background: 'rgba(0, 0, 0, 0)', shadow: 'none', outline: 'none' });
+	}), { border: '0px', background: 'rgba(0, 0, 0, 0)', shadow: 'none', outline: 'solid' });
 	assert.equal(await page.locator('[data-card-id="memo-2"] .dashboard-card-body').evaluate(el => getComputedStyle(el).overflowY), 'auto');
 	const desktopMemoEditor = await page.locator('[data-card-id="memo-2"]').evaluate(card => {
 		const body = card.querySelector('.dashboard-card-body');
@@ -244,6 +323,22 @@ try {
 	assert.ok(Math.abs(desktopMemoEditor.view - desktopMemoEditor.body) < 1);
 	assert.ok(Math.abs(desktopMemoEditor.textarea - desktopMemoEditor.body) < 1);
 	assert.equal(desktopMemoEditor.maxHeight, '100%');
+
+	// A horizontal scrollbar can leave just 52px for the two-line memo.
+	const twoLinesFit = await page.locator('[data-card-id="memo-3"]').evaluate(card => {
+		const body = card.querySelector('.dashboard-card-body');
+		const view = card.querySelector('.dashboard-memo-view');
+		const editor = card.querySelector('.dashboard-memo-textarea');
+		const fits = el => el.clientHeight === 50 && el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth;
+		body.style.cssText = 'flex: 0 0 52px; width: 170px; font-size: 15.2px';
+		const reading = fits(view);
+		view.click();
+		const editing = fits(editor);
+		editor.blur();
+		body.removeAttribute('style');
+		return { reading, editing };
+	});
+	assert.deepEqual(twoLinesFit, { reading: true, editing: true });
 
 	// Cancelled touch drags stop edge auto-scroll and clear every temporary state.
 	const autoScrollResult = await page.evaluate(async () => {
@@ -306,6 +401,32 @@ try {
 	}));
 	assert.deepEqual(await page.locator('[data-column="Tracking"] .dashboard-heatmap-item-stat-icon').evaluateAll(icons => icons.map(icon => icon.dataset.icon)), ['chart-no-axes-column-increasing', 'flame', 'circle-check']);
 
+	// Drag past the Memo minimum and check the persisted width after a redraw.
+	const memoCard = page.locator('.dashboard-card[data-card-id="memo-1"]');
+	assert.equal((await memoCard.boundingBox()).width, 260);
+	assert.equal(await memoCard.evaluate(el => getComputedStyle(el).minWidth), '160px');
+	const edge = await memoCard.locator('.dashboard-card-resize-handle').boundingBox();
+	await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(edge.x - 130, edge.y + edge.height / 2, { steps: 4 });
+	assert.equal((await memoCard.boundingBox()).width, 160);
+	await page.mouse.up();
+	await page.waitForFunction(() => dashboard.view.sync.getData().columns[0].cards.find(card => card.id === 'memo-1').width === 160);
+	await page.evaluate(async () => { await dashboard.view.sync.writeQueue; });
+	assert.match(await page.evaluate(() => dashboard.app.files.find(file => file.path === 'Home.md').text), /id: memo-1\s+width: 160\b/);
+	await page.evaluate(() => dashboard.view.refresh());
+	assert.equal((await memoCard.boundingBox()).width, 160);
+	assert.ok(await memoCard.evaluate(card => {
+		const header = card.querySelector('.dashboard-card-header');
+		const title = header.querySelector('.dashboard-card-title');
+		const original = title.textContent;
+		title.textContent = '喝水提醒';
+		const fits = header.scrollWidth <= header.clientWidth && title.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(title).lineHeight));
+		title.textContent = original;
+		return fits;
+	}));
+	assert.equal(await page.locator('.dashboard-card[data-card-id="todo-1"]').evaluate(el => getComputedStyle(el).minWidth), '200px');
+
 	// Scoped card updates keep the root and unrelated sections mounted.
 	await page.evaluate(() => {
 		window.scopedNodes = {
@@ -330,7 +451,8 @@ try {
 		window.libraryNode = document.querySelector('[data-column="Database"]');
 		window.libraryWriteCount = dashboard.app.modifyCount;
 	});
-	await page.locator('[data-column="Database"] .dashboard-library-view-btn[data-view-mode="grid"]').click();
+	await page.locator('.dashboard-library-view-btn').click();
+	await page.getByRole('menuitemradio', { name: '网格' }).click();
 	await page.waitForFunction(count => dashboard.app.modifyCount === count + 1, await page.evaluate(() => window.libraryWriteCount));
 	await page.waitForTimeout(650);
 	assert.deepEqual(await page.evaluate(() => ({
@@ -346,16 +468,21 @@ try {
 			banner: document.querySelector('.dashboard-banner'),
 			todo: document.querySelector('[data-column="Todo"]'),
 			library: document.querySelector('[data-column="Database"]'),
+			results: document.querySelector('.dashboard-library-grid'),
+			card: document.querySelector('.dashboard-library-card[data-library-file="Learning/中文.md"]'),
 		};
 		const file = dashboard.app.files.find(item => item.path === 'Learning/中文.md');
 		await dashboard.app.vault.modify(file, 'External update');
 	});
-	await page.waitForFunction(() => window.externalNodes.library !== document.querySelector('[data-column="Database"]'));
+	await page.waitForFunction(() => !window.externalNodes.card.isConnected);
+	assert.ok(await page.evaluate(() => window.externalNodes.results === document.querySelector('.dashboard-library-grid') &&
+		!!window.externalNodes.results.querySelector('[data-library-file="Learning/中文.md"]')));
 	assert.deepEqual(await page.evaluate(() => ({
 		root: window.externalNodes.root === document.querySelector('.reman-workspace-root'),
+		library: window.externalNodes.library === document.querySelector('[data-column="Database"]'),
 		banner: window.externalNodes.banner === document.querySelector('.dashboard-banner'),
 		todo: window.externalNodes.todo === document.querySelector('[data-column="Todo"]'),
-	})), { root: true, banner: true, todo: true });
+	})), { root: true, banner: true, todo: true, library: true });
 
 	await page.evaluate(async () => {
 		window.quickNodes = {
@@ -389,27 +516,33 @@ try {
 	})), { root: true, banner: false, todo: true, quick: true });
 
 	// Configuration stays compact by default; one searchable value list expands at a time.
-	await page.locator('[data-column="Database"] .dashboard-section-add-btn').evaluate(el => el.click());
+	await page.locator('.dashboard-library-more').click();
+	await page.getByRole('menuitemradio', { name: '配置', exact: true }).click();
 	const libraryModal = page.locator('.modal--dashboard');
 	assert.equal(await libraryModal.locator('.dashboard-library-filter-config-body').count(), 0);
-	const modalTopGap = await libraryModal.evaluate(el => {
-		const modal = el.getBoundingClientRect(), title = el.querySelector('h2').getBoundingClientRect();
-		return title.top - modal.top;
-	});
-	assert.ok(modalTopGap <= 24);
+	assert.equal(await libraryModal.locator('.modal-title').textContent(), '配置数据库');
+	assert.equal(await libraryModal.locator('.modal-content h2').count(), 0);
 	await libraryModal.locator('.dashboard-library-filter-config-summary').focus();
 	await page.keyboard.press('Enter');
+	assert.ok(await libraryModal.locator('.dashboard-library-filter-config-summary').evaluate(el => el === document.activeElement));
 	await libraryModal.locator('.dashboard-library-filter-config-property').selectOption('type');
 	const valueList = libraryModal.locator('.dashboard-library-filter-config-values');
 	assert.deepEqual(await valueList.evaluate(el => ({ maxHeight: getComputedStyle(el).maxHeight, scrolls: el.scrollHeight > el.clientHeight })), { maxHeight: '220px', scrolls: true });
 	await libraryModal.locator('.dashboard-library-filter-config-search').fill('Option 39');
 	assert.deepEqual(await libraryModal.locator('.dashboard-library-filter-config-value').allTextContents(), ['Option 39']);
-	await libraryModal.locator('.dashboard-library-filter-config-value input').check();
+	const valueSearch = libraryModal.locator('.dashboard-library-filter-config-search');
+		await valueSearch.press('Escape');
+		assert.equal(await valueSearch.inputValue(), '');
+		await valueSearch.fill('Option 39');
+		await valueSearch.press('ArrowDown');
+		assert.ok(await libraryModal.locator('.dashboard-library-filter-config-value input').evaluate(el => el === document.activeElement));
+		await page.keyboard.press('Space');
 	assert.match(await libraryModal.locator('.dashboard-library-filter-config-summary').textContent(), /1/);
 	await page.keyboard.press('Escape');
 
 	// Table columns are selected, ordered and persisted per database configuration.
-	await page.locator('[data-column="Database"] .dashboard-section-add-btn').evaluate(el => el.click());
+	await page.locator('.dashboard-library-more').click();
+	await page.getByRole('menuitemradio', { name: '配置', exact: true }).click();
 	const tableColumnModal = page.locator('.modal--dashboard');
 	const tableColumnEditor = tableColumnModal.locator('.dashboard-library-table-column-editor');
 	assert.equal(await tableColumnEditor.evaluate(el => el.open), false);
@@ -420,15 +553,23 @@ try {
 	assert.equal(await tableColumnModal.locator('.dashboard-library-table-column-fixed').count(), 0);
 	await tableColumnModal.locator('[data-table-column="modified"] input').uncheck();
 	await tableColumnModal.locator('[data-table-column="tags"] input').uncheck();
-	await tableColumnModal.locator('[data-table-column="total"] [data-direction="up"]').click();
+	await tableColumnModal.locator('[data-table-column="total"] [data-direction="up"]').press('Enter');
+	assert.ok(await tableColumnModal.locator('[data-table-column="total"] input').evaluate(el => el === document.activeElement));
 	await tableColumnModal.getByRole('button', { name: '保存', exact: true }).click();
 	await page.waitForFunction(() => {
 		const config = dashboard.view.sync.getData().columns.find(column => column.name === 'Database').libraryConfig;
 		return config.viewMode === 'table' && JSON.stringify(config.tableColumns) === JSON.stringify(['total', 'completed']);
 	});
-	assert.deepEqual(await page.locator('[data-column="Database"] .dashboard-library-table th').allTextContents(), ['名称', 'total', 'completed']);
+	const databaseQuery = page.locator('[data-column="Database"] .dashboard-library-search.rm-search-input');
+	await databaseQuery.fill('没有匹配的页面');
+	await databaseQuery.press('Enter');
+	await page.locator('[data-column="Database"] .dashboard-library-empty').waitFor();
+	await databaseQuery.press('Escape');
+	assert.equal(await databaseQuery.inputValue(), '');
+	assert.deepEqual(await page.locator('[data-column="Database"] .dashboard-library-table.rm-data-table th').allTextContents(), ['名称', 'total', 'completed']);
 	await page.locator('[data-column="Database"] .dashboard-library-table tbody td').first().click();
 	assert.equal(await page.evaluate(() => dashboard.app.opened.at(-1)), 'Learning/中文.md');
+	await checkFailedCellSave(page);
 	await page.locator('[data-column="Database"] .dashboard-library-table tbody td').nth(1).dblclick();
 	const tableEdit = page.locator('[data-column="Database"] .dashboard-library-table-edit-input');
 	await tableEdit.fill('7'); await tableEdit.press('Enter');
@@ -458,7 +599,7 @@ try {
 	await page.screenshot({ path: '.test-output/desktop.png', fullPage: true });
 	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 	await page.evaluate(() => { document.body.classList.replace('theme-light', 'theme-dark'); document.body.style.setProperty('--background-primary', '#202020'); document.body.style.setProperty('--background-secondary', '#292929'); document.body.style.setProperty('--text-normal', '#eeeeee'); });
-	assert.equal(await page.locator('[data-column="Memo"]').evaluate(el => el.getBoundingClientRect().height), 200);
+	assert.equal(await page.locator('[data-column="Memo"]').evaluate(el => el.getBoundingClientRect().height), 169);
 	await page.locator('[data-column="Database"] .dashboard-library-filter-btn').click();
 	const filterPopup = page.locator('.dashboard-library-filter-popup');
 	assert.deepEqual(await filterPopup.evaluate(el => {
@@ -467,20 +608,20 @@ try {
 	}), { popupIsWhite: false, textIsDarkGray: false, selectIsWhite: false });
 	await filterPopup.locator('.dashboard-library-filter-date-btn').first().click();
 	assert.equal(await page.locator('.dashboard-library-calendar-popup').evaluate(el => getComputedStyle(el).backgroundColor === 'rgb(255, 255, 255)'), false);
-	await page.locator('.dashboard-library-calendar-popup .dashboard-task-reminder-popup-btns button').nth(1).evaluate(el => el.click());
+	await page.locator('.dashboard-library-calendar-popup .dashboard-task-reminder-popup-btns button:not(.mod-cta)').evaluate(el => el.click());
 	await page.mouse.click(1, 1);
-	await page.locator('[data-card-id="todo-1"] .dashboard-task-reminder-btn').first().evaluate(el => el.click());
+	await page.locator('[data-card-id="todo-1"] .dashboard-task-reminder-btn').first().evaluate(el => { el.scrollIntoView({ block: 'center' }); el.click(); });
 	assert.equal(await page.locator('.dashboard-task-reminder-popup').evaluate(el => getComputedStyle(el).backgroundColor === 'rgb(255, 255, 255)'), false);
-	await page.evaluate(() => {
-		const popup = document.querySelector('.dashboard-task-reminder-popup');
-		popup?.__reminderCleanup?.(); popup?.remove();
-	});
-	await page.locator('[data-column="Memo"] .dashboard-card-btn--danger').first().click({ force: true });
-	assert.equal(await page.locator('.dashboard-confirm-card').evaluate(el => getComputedStyle(el).backgroundColor === 'rgb(255, 255, 255)'), false);
-	await page.locator('.dashboard-confirm-cancel').click();
+	await page.keyboard.press('Escape');
+	assert.equal(await page.locator('.dashboard-task-reminder-popup').count(), 0);
+	await page.locator('[data-column="Memo"] .dashboard-card-more').first().press('Enter');
+	await page.getByRole('menuitemradio', { name: '删除卡片' }).click();
+	assert.equal(await page.locator('.modal--dashboard .modal-title').textContent(), '确认删除');
+	await page.locator('.modal--dashboard').getByRole('button', { name: '取消' }).click();
+	assert.equal(await page.locator('.modal-container').count(), 0);
 	await page.evaluate(() => new window.core.BannerEditModal(dashboard.app, dashboard.view.sync.getData().banner, () => {}).open());
 	const modalContent = page.locator('.modal--dashboard .modal-content');
-	assert.deepEqual(await modalContent.evaluate(el => ({ border: getComputedStyle(el).borderWidth, padding: getComputedStyle(el).padding, background: getComputedStyle(el).backgroundColor })), { border: '0px', padding: '0px', background: 'rgba(0, 0, 0, 0)' });
+	assert.equal(await page.locator('.modal--dashboard .modal-title').textContent(), '编辑横幅');
 	assert.deepEqual(await modalContent.locator('input[type="text"], textarea').evaluateAll(fields => fields.map(field => getComputedStyle(field).borderRadius)), ['2px', '2px', '2px', '2px']);
 	const colorInput = modalContent.getByLabel('名言颜色', { exact: true });
 	const colorRest = await colorInput.evaluate(el => {
@@ -519,24 +660,33 @@ try {
 	await page.locator('.dashboard-source-configure').click();
 	await page.locator('.dashboard-source-config-group input[type=checkbox]').nth(0).check();
 	await page.locator('.dashboard-source-config-group input[type=checkbox]').nth(1).check();
+	const pathField = page.locator('.dashboard-source-config-group input[type=text]').first();
+	const sourcePath = await pathField.inputValue();
+	await pathField.fill('../outside');
+	await page.locator('.modal--dashboard .mod-cta').click();
+	assert.ok(await pathField.evaluate(el => el === document.activeElement && el.getAttribute('aria-invalid') === 'true'
+		&& document.getElementById(el.getAttribute('aria-describedby')).textContent.includes('路径格式')));
+	await pathField.fill(sourcePath);
 	await page.locator('.modal--dashboard .mod-cta').click();
 	const monthly = page.locator('[data-source-kind=monthly]'), daily = page.locator('[data-source-kind=daily]');
 	await monthly.locator('.dashboard-source-task').first().waitFor();
+	await checkTodoCheckboxes(page);
 	// Host button outlines can look like borders even when border/shadow are cleared.
 	const hostButtonStyle = await page.addStyleTag({ content: 'button:focus { outline: 2px solid red; }' });
 	for (const card of [monthly, daily]) {
 		const refresh = card.locator('.dashboard-source-refresh');
+		assert.equal(await refresh.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+		await page.keyboard.press('Tab');
 		await refresh.focus();
 		assert.deepEqual(await refresh.evaluate(el => {
 			const style = getComputedStyle(el);
 			return { border: style.borderTopWidth, outline: style.outlineStyle, shadow: style.boxShadow, background: style.backgroundColor };
-		}), { border: '0px', outline: 'none', shadow: 'none', background: 'rgba(0, 0, 0, 0)' });
+		}), { border: '0px', outline: 'solid', shadow: 'none', background: 'rgba(0, 0, 0, 0)' });
 	}
 	await hostButtonStyle.evaluate(el => el.remove());
 	assert.ok(await daily.textContent().then(text => text.includes('尚未创建')));
 	assert.equal(await daily.getByText('从模板创建', { exact: true }).isDisabled(), true);
 	await page.evaluate(() => { window.testBanner = document.querySelector('.dashboard-banner'); });
-	await monthly.locator('.dashboard-source-task input[type=checkbox]').first().click();
 	await page.waitForFunction(() => dashboard.app.files.find(file => file.path === window.core.resolveSourcePath(window.core.defaultTodoSources().monthly.pathTemplate)).text.includes('[x] [[Learning/中文|学习]]'));
 	await page.evaluate(async () => {
 		const config = window.core.defaultTodoSources();
@@ -545,6 +695,17 @@ try {
 	await daily.locator('.dashboard-source-refresh').click();
 	await daily.getByText('从模板创建', { exact: true }).click();
 	await daily.locator('.dashboard-source-task').waitFor();
+	for (const source of [monthly, daily]) {
+		const link = source.locator('.dashboard-source-header a.dashboard-source-path');
+		await link.focus();
+		assert.ok(await link.evaluate(el => {
+			const rect = el.getBoundingClientRect();
+			const title = el.previousElementSibling.getBoundingClientRect();
+			const refresh = el.nextElementSibling.getBoundingClientRect();
+			return el === document.activeElement && !el.hasAttribute('title') && el.getAttribute('aria-label') === el.getAttribute('href') && rect.width > 0
+				&& title.right < rect.left && rect.right < refresh.left && rect.top < title.bottom && title.top < rect.bottom;
+		}));
+	}
 	assert.ok(!(await daily.textContent()).includes('Tomorrow task'));
 	assert.ok(await page.evaluate(() => window.testBanner === document.querySelector('.dashboard-banner')));
 	await page.waitForFunction(() => document.querySelectorAll('[data-source-kind=monthly] .dashboard-source-task[data-state="x"]').length === 1);
@@ -566,16 +727,241 @@ try {
 		};
 	}), { rootReplaced: true, monthlyPreserved: true, dailyPreserved: true, listenersStable: true });
 	const cardMetrics = () => page.evaluate(() => {
-		const sample = el => { const style = getComputedStyle(el), rect = el.getBoundingClientRect(); return { width: rect.width, height: rect.height, font: style.fontSize }; };
+		const sample = el => {
+			const rect = el.getBoundingClientRect();
+			const header = el.querySelector('.dashboard-card-header').getBoundingClientRect();
+			const list = el.querySelector('.dashboard-task-list').getBoundingClientRect();
+			return { width: rect.width, height: rect.height, font: getComputedStyle(el).fontSize, gap: list.top - header.bottom };
+		};
 		const regular = document.querySelector('[data-card-id="todo-1"]');
 		return { regular: sample(regular), sources: [...document.querySelectorAll('.dashboard-source-card')].map(sample),
 			regularText: getComputedStyle(regular.querySelector('.dashboard-task-text')).fontSize,
 			sourceText: getComputedStyle(document.querySelector('.dashboard-source-task-text')).fontSize };
 	});
 	let metrics = await cardMetrics();
+	assert.equal(metrics.regular.gap, 4);
 	for (const source of metrics.sources) assert.deepEqual(source, metrics.regular);
 	assert.equal(metrics.sourceText, metrics.regularText);
+	await checkTodoRows(page);
 	await page.screenshot({ path: '.test-output/plan-sources-desktop.png', fullPage: true });
+	assert.equal(await page.locator('.dashboard-usage').count(), 0);
+	await page.evaluate(() => {
+		const { app, plugin, view } = dashboard;
+		app.workspace.getLeavesOfType = type => type === view.getViewType() ? [{ view }] : [];
+		plugin.manageUsage = () => window.core.DashboardPlugin.prototype.manageUsage.call(plugin);
+		const save = (key, readings) => app.backups.set('.obsidian/plugins/reman-workspace/usage-' + key + '.json',
+			JSON.stringify({ collectedAt: Date.now(), readings }));
+		save('chatgpt', [{ label: '5h', remaining: 86, limit: 100, unit: '%' }, { label: '7d', remaining: 18, limit: 100, unit: '%' }]);
+		save('deepseek', [{ remaining: 25.9, unit: 'CNY' }]);
+		save('lisahost', [{ remaining: 545.04, limit: 600, unit: 'GB' }]);
+		plugin.manageUsage();
+	});
+	const usageDialog = page.locator('.modal--dashboard');
+	const interval = usageDialog.getByLabel('采集间隔（分钟）');
+	assert.equal(await interval.inputValue(), '5');
+	assert.ok(await interval.isDisabled());
+	for (const toggle of (await usageDialog.locator('input[type=checkbox]').all()).slice(0, 3)) await toggle.check();
+	const auto = usageDialog.locator('.dashboard-usage-device input[type=checkbox]');
+	await auto.check();
+	const togglePositions = await usageDialog.locator('input[type=checkbox]').evaluateAll(els => els.map(el => el.getBoundingClientRect().right));
+	assert.equal(new Set(togglePositions).size, 1);
+	assert.deepEqual(await usageDialog.locator('h3, summary').allTextContents(), ['DeepSeek 设置', '丽萨主机设置']);
+	for (const value of ['', '0', '1.5', '35792']) {
+		await interval.fill(value);
+		await usageDialog.getByText('保存', { exact: true }).click();
+		assert.match(await usageDialog.locator('[role=alert]').textContent(), /采集间隔/);
+		assert.ok(await interval.evaluate(el => el === document.activeElement && el.getAttribute('aria-invalid') === 'true'));
+	}
+	await interval.fill('12');
+	assert.equal(await usageDialog.locator('[role=alert]').count(), 0);
+	assert.equal(await interval.getAttribute('aria-invalid'), null);
+	const envName = usageDialog.getByLabel('密钥的环境变量名');
+	await envName.fill('');
+	assert.match(await envName.getAttribute('placeholder'), /只填变量名/);
+	await usageDialog.screenshot({ path: '.test-output/usage-options-empty.png' });
+	assert.equal(await usageDialog.getByText(/只填变量名/).count(), 0);
+	await envName.fill('sk-example-only');
+	await usageDialog.getByText('保存', { exact: true }).click();
+	assert.match(await usageDialog.locator('[role=alert]').textContent(), /不能粘贴密钥/);
+	await envName.fill('My_DeepSeekKey');
+	await usageDialog.getByText('保存', { exact: true }).click();
+	assert.equal(await page.evaluate(() => window.core.deviceConfig(dashboard.app).variable), 'My_DeepSeekKey');
+	assert.equal(await page.evaluate(() => JSON.stringify(dashboard.plugin.settings).includes('My_DeepSeekKey')), false);
+	assert.equal(await page.evaluate(() => 'intervalMinutes' in dashboard.plugin.settings), false);
+	await page.locator('.dashboard-sidebar .dashboard-usage').getByLabel('管理显示项目').click();
+	assert.equal(await envName.inputValue(), 'My_DeepSeekKey');
+	assert.equal(await interval.inputValue(), '12');
+	await usageDialog.locator('details summary').click();
+	assert.match(await usageDialog.getByLabel('本次校准').getAttribute('placeholder'), /仅校准时/);
+	assert.equal(await usageDialog.getByText(/仅校准时/).count(), 0);
+	const displayMode = usageDialog.getByLabel('显示方式');
+	assert.equal(await displayMode.inputValue(), 'remaining');
+	const checkBillingRow = async () => {
+		const direction = await usageDialog.getByLabel('计费方向').boundingBox();
+		const bytes = await usageDialog.getByLabel('每 GB 字节数').boundingBox();
+		assert.equal(direction.y, bytes.y);
+		assert.ok(direction.x + direction.width < bytes.x);
+		const mode = await displayMode.boundingBox();
+		const calibration = await usageDialog.getByLabel('本次校准').boundingBox();
+		assert.equal(mode.y + mode.height, calibration.y + calibration.height);
+		assert.ok(mode.x + mode.width < calibration.x);
+		assert.ok(await usageDialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+	};
+	await checkBillingRow();
+	await usageDialog.screenshot({ path: '.test-output/usage-options.png' });
+	await page.setViewportSize({ width: 390, height: 844 });
+	await checkBillingRow();
+	await page.setViewportSize({ width: 980, height: 580 });
+	await usageDialog.getByLabel('SSH 别名').fill('sample');
+	await usageDialog.getByLabel('计费网卡').fill('ens3');
+	await usageDialog.getByLabel('每月重置日').fill('32');
+	await usageDialog.getByText('保存', { exact: true }).click();
+	assert.match(await usageDialog.locator('[role=alert]').textContent(), /重置日/);
+	await usageDialog.getByLabel('每月重置日').fill('1');
+	await usageDialog.getByLabel('计费方向').selectOption('both');
+	await usageDialog.getByLabel('每 GB 字节数').selectOption('1073741824');
+	await displayMode.selectOption('used');
+	await usageDialog.getByLabel('本次校准').fill('29.91');
+	await usageDialog.getByText('保存', { exact: true }).click();
+	await page.setViewportSize({ width: 1440, height: 1000 });
+	const lisa = page.locator('.dashboard-sidebar .dashboard-usage-item').filter({ hasText: '丽萨主机' });
+	await lisa.getByText('54.96/600 GB · 9.16%').waitFor();
+	assert.ok(await lisa.locator('progress').evaluate(el => Math.abs(el.value - 54.96) < 1e-8));
+	await page.locator('.dashboard-sidebar .dashboard-usage').getByLabel('管理显示项目').click();
+	await usageDialog.locator('details summary').click();
+	assert.equal(await usageDialog.getByLabel('本次校准').inputValue(), '');
+	assert.equal(await usageDialog.getByLabel('计费网卡').inputValue(), 'ens3');
+	assert.equal(await usageDialog.getByLabel('计费方向').inputValue(), 'both');
+	assert.equal(await usageDialog.getByLabel('每 GB 字节数').inputValue(), '1073741824');
+	await auto.uncheck();
+	assert.ok(await interval.isDisabled());
+	assert.ok(await usageDialog.getByLabel('本次校准').isHidden());
+	assert.ok(await usageDialog.getByLabel('SSH 别名').isHidden());
+	assert.equal(await displayMode.inputValue(), 'used');
+	await displayMode.selectOption('remaining');
+	await usageDialog.getByText('添加项目', { exact: true }).click();
+	await page.locator('[role=menu]').getByText('添加手动项目').click();
+	const editor = usageDialog.locator('.dashboard-usage-editor');
+	await editor.getByLabel('名称').fill('云存储');
+	await editor.getByLabel('剩余').fill('34');
+	await editor.getByLabel('单位').fill('GB');
+	await editor.getByLabel('总量').fill('50');
+	await usageDialog.getByText('保存', { exact: true }).click();
+	const usage = page.locator('.dashboard-sidebar .dashboard-usage');
+	await usage.getByText('545.04/600 GB · 90.84%').waitFor();
+	assert.equal(await usage.locator('.dashboard-usage-item').count(), 4);
+	assert.match(await usage.textContent(), /25.9 CNY/);
+	assert.match(await usage.textContent(), /86%/);
+	assert.equal(await lisa.locator('progress').evaluate(el => el.value), 545.04);
+	assert.equal(await lisa.locator('.dashboard-usage-note').count(), 0);
+	assert.match(await usage.textContent(), /16 \/ 50 GB/);
+	const noteSize = await usage.locator('.dashboard-usage-note').last().evaluate(el => getComputedStyle(el).fontSize);
+	assert.ok(await usage.locator('strong').evaluateAll((els, size) => els.every(el =>
+		getComputedStyle(el).fontSize === size && Number(getComputedStyle(el).fontWeight) <= 500), noteSize));
+	assert.match(await usage.textContent(), /34 GB/);
+	assert.equal(await usage.getByText('丽萨主机', { exact: true }).count(), 1);
+	assert.equal(await page.locator('.dashboard-sidebar-scroll > .dashboard-quick-actions + .dashboard-usage + .dashboard-recent').count(), 1);
+	const quickAdd = page.locator('.dashboard-sidebar .dashboard-qa-add-btn');
+	const hoverStyle = async button => {
+		await button.hover();
+		return button.evaluate(async el => {
+			await Promise.all(el.getAnimations().map(animation => animation.finished));
+			const style = getComputedStyle(el);
+			return [style.backgroundColor, style.color, style.borderRadius, el.offsetWidth, el.offsetHeight];
+		});
+	};
+	for (const theme of ['light', 'dark']) {
+		await page.evaluate(mode => {
+			document.body.className = 'theme-' + mode;
+			document.body.style.cssText = mode === 'dark' ? '--background-primary:#202020;--background-secondary:#292929;--text-normal:#eee;--text-muted:#aaa;--background-modifier-border:#494949;--background-modifier-hover:#343434;--interactive-accent:#8b83ff;--text-error:#fa7a80' : '';
+			document.body.style.setProperty('--h3-color', 'rgb(20, 120, 80)');
+			document.body.style.setProperty('--h4-color', 'rgb(30, 100, 180)');
+			document.body.style.setProperty('--h5-color', 'rgb(140, 70, 160)');
+		}, theme);
+		for (const [selector, expected] of [
+			['.dashboard-section-title', 'rgb(20, 120, 80)'],
+			['.dashboard-card:not([data-archived]) .dashboard-card-title, .dashboard-heatmap-item-label', 'rgb(30, 100, 180)'],
+			['.dashboard-source-heading', 'rgb(140, 70, 160)'],
+		]) {
+			const colors = await page.locator('.reman-workspace-root').locator(selector).evaluateAll(els => els.map(el => getComputedStyle(el).color));
+			assert.deepEqual([...new Set(colors)], [expected], selector);
+		}
+		assert.ok(await usage.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+		const style = await hoverStyle(quickAdd);
+		assert.match(style[0], /(?:\/ |, )0\.65\)$/);
+		for (const button of await usage.locator('.dashboard-usage-btn').all()) {
+			assert.deepEqual(await hoverStyle(button), style);
+		}
+		await page.mouse.move(1, 1);
+		const headers = await page.locator('.dashboard-sidebar :is(.dashboard-usage-header, .dashboard-qa-header) h3').evaluateAll(els =>
+			els.map(el => [getComputedStyle(el).color, getComputedStyle(el).fontSize, el.getBoundingClientRect().left]));
+		assert.equal(headers.length, 2);
+		assert.deepEqual(headers[0], headers[1]);
+		const groups = await page.locator('.dashboard-sidebar-scroll').evaluate(el => {
+			const week = el.querySelector('.dashboard-sidebar-week-calendar');
+			const background = selector => getComputedStyle(el.querySelector(selector)).backgroundColor;
+			return {
+				week: getComputedStyle(week).backgroundColor,
+				divider: getComputedStyle(week, '::after').borderBottomWidth,
+				panels: ['.dashboard-file-search', '.dashboard-qa-list', '.dashboard-usage-body', '.dashboard-recent-list'].map(background),
+				button: background('.dashboard-qa-item:not(.dashboard-qa-item--preset)'),
+				recentDivider: getComputedStyle(el.querySelector('.dashboard-recent-item + .dashboard-recent-item')).borderTopWidth,
+			};
+		});
+		assert.equal(groups.week, 'rgba(0, 0, 0, 0)');
+		assert.equal(groups.divider, '1px');
+		assert.ok(await page.evaluate(() => {
+			const center = selector => {
+				const rect = document.querySelector(selector).getBoundingClientRect();
+				return rect.top + rect.height / 2;
+			};
+			return Math.abs(center('.dashboard-sidebar-week-calendar') - center('.dashboard-section-row .dashboard-section-header')) <= 1;
+		}));
+		assert.ok(await page.locator('.dashboard-sidebar-scroll > .dashboard-section').evaluateAll(els =>
+			els.every(el => el.children[1].getBoundingClientRect().top - el.firstElementChild.getBoundingClientRect().bottom <= 4)));
+		assert.equal(groups.recentDivider, '1px');
+		assert.equal(new Set(groups.panels).size, 1);
+		assert.match(groups.panels[0], /(?:\/ |, )0\.5\)$/);
+		assert.notEqual(groups.panels[0], groups.week);
+		assert.notEqual(groups.button, 'rgb(255, 255, 255)');
+		assert.notEqual(groups.button, groups.panels[0]);
+		const gaps = await page.locator('.dashboard-sidebar-scroll').evaluate(el => {
+			const [week, quick, usage, recent] = el.children;
+			const gap = (a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().bottom;
+			return [gap(week, quick.firstElementChild), gap(quick.lastElementChild, usage.firstElementChild),
+				gap(usage.lastElementChild, recent.firstElementChild)];
+		});
+		assert.ok(gaps.every(gap => gap > 0 && gap <= 20), JSON.stringify(gaps));
+		await usage.screenshot({ path: '.test-output/usage-' + theme + '.png' });
+		await page.locator('.dashboard-sidebar-scroll').screenshot({ path: '.test-output/sidebar-' + theme + '.png' });
+		if (theme === 'dark') {
+			await usage.getByLabel('管理显示项目').click();
+			assert.equal(await interval.inputValue(), '12');
+			await auto.check();
+			await usageDialog.locator('details summary').click();
+			await checkBillingRow();
+			await usageDialog.screenshot({ path: '.test-output/usage-options-dark.png' });
+			await usageDialog.getByText('取消', { exact: true }).click();
+			assert.equal(await page.evaluate(() => window.core.deviceConfig(dashboard.app).enabled), false);
+		}
+	}
+	await page.evaluate(() => { document.body.className = 'theme-light'; document.body.style.cssText = ''; });
+	await usage.getByLabel('管理显示项目').click();
+	await editor.getByLabel('删除').click();
+	await usageDialog.getByText('添加项目', { exact: true }).click();
+	await page.locator('[role=menu]').getByText('添加文件项目').click();
+	await editor.getByLabel('名称').fill('自定义');
+	await editor.getByLabel('文件标识').fill('../outside');
+	await usageDialog.getByText('保存', { exact: true }).click();
+	assert.match(await usageDialog.locator('[role=alert]').textContent(), /小写字母/);
+	assert.ok(await editor.getByLabel('文件标识').evaluate(el => el === document.activeElement));
+	await editor.getByLabel('文件标识').fill('storage');
+	await usageDialog.getByText('保存', { exact: true }).click();
+	await usage.getByText('等待 usage-storage.json').waitFor();
+	await usage.getByLabel('管理显示项目').click();
+	await editor.getByLabel('删除').click();
+	await usageDialog.getByText('保存', { exact: true }).click();
+	assert.equal(await usage.locator('.dashboard-usage-item').count(), 3);
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.evaluate(() => new window.core.BannerEditModal(dashboard.app, dashboard.view.sync.getData().banner, () => {}).open());
 	const mobileColorInput = page.locator('.dashboard-banner-color-input');
@@ -589,8 +975,11 @@ try {
 	await page.keyboard.press('Escape');
 	assert.equal(await mobileColorInput.count(), 0);
 	metrics = await cardMetrics();
+	await checkTodoRows(page);
+	assert.equal(metrics.regular.gap, 4);
 	for (const source of metrics.sources) assert.deepEqual(source, metrics.regular);
 	assert.ok(Math.abs(await page.locator('[data-column="Memo"]').evaluate(el => el.getBoundingClientRect().height) - 844 * 0.24) < 1);
+	assert.equal((await memoCard.boundingBox()).width, 273);
 	const mobileMemoEditor = await page.locator('[data-card-id="memo-2"]').evaluate(card => {
 		const body = card.querySelector('.dashboard-card-body');
 		const view = card.querySelector('.dashboard-memo-view');
@@ -625,20 +1014,63 @@ try {
 	await page.evaluate(async () => { await dashboard.view.sync.writeQueue; });
 	assert.equal(await page.locator('.dashboard-card-drop-indicator').count(), 0);
 	await page.locator('.dashboard-mobile-action-btn').first().click();
+	await page.waitForFunction(() => Math.abs(document.querySelector('.dashboard-mobile-drawer-content').getBoundingClientRect().left) < 1);
+	const mobileUsage = page.locator('.dashboard-mobile-drawer-content .dashboard-usage');
+	await mobileUsage.getByText('545.04/600 GB · 90.84%').waitFor();
+	const belowQuick = page.locator('.dashboard-mobile-drawer-content > .dashboard-quick-actions + .dashboard-usage');
+	assert.equal(await belowQuick.count(), 1);
+	await page.evaluate(() => dashboard.view.refreshUsage());
+	await belowQuick.getByText('545.04/600 GB · 90.84%').waitFor();
+	assert.equal(await mobileUsage.count(), 1);
+	assert.equal(await mobileUsage.locator('.dashboard-usage-item').count(), 3);
+	assert.equal(await mobileUsage.locator('.dashboard-usage-body').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+	assert.ok(await mobileUsage.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+	await mobileUsage.screenshot({ path: '.test-output/usage-mobile.png' });
+	await page.evaluate(() => { document.body.className = 'theme-dark'; document.body.style.cssText = '--background-primary:#202020;--background-secondary:#292929;--text-normal:#eee;--text-muted:#aaa;--background-modifier-border:#494949;--background-modifier-hover:#343434;--interactive-accent:#8b83ff;--text-error:#fa7a80'; });
+	assert.ok(await mobileUsage.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+	await mobileUsage.screenshot({ path: '.test-output/usage-mobile-dark.png' });
+	await page.evaluate(() => { window.core.Platform.isDesktopApp = false; });
+	await mobileUsage.getByLabel('管理显示项目').tap();
+	assert.equal(await usageDialog.locator('.modal-title').textContent(), '管理显示项目');
+	assert.equal(await usageDialog.getByRole('heading', { name: '显示项目', exact: true }).count(), 0);
+		const info = usageDialog.locator('.dashboard-usage-help').first();
+		assert.equal(await info.getAttribute('aria-expanded'), 'false');
+		await info.tap();
+		assert.ok(await usageDialog.getByText(/安装 Codex/).isVisible());
+		await info.tap();
+		assert.ok(await usageDialog.getByText(/安装 Codex/).isHidden());
+	assert.equal(await interval.count(), 0);
+	await usageDialog.locator('details summary').tap();
+	assert.equal(await displayMode.inputValue(), 'remaining');
+	assert.equal(await usageDialog.getByLabel('本次校准').count(), 0);
+	assert.ok(await usageDialog.getByText(/移动端只读取快照/).isVisible());
+	assert.ok(await usageDialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+	await usageDialog.screenshot({ path: '.test-output/usage-options-mobile-dark.png' });
+	await usageDialog.getByText('取消', { exact: true }).tap();
+	await page.evaluate(() => { window.core.Platform.isDesktopApp = true; });
+	await page.evaluate(() => { document.body.className = 'theme-light'; document.body.style.cssText = ''; });
 	await page.locator('.dashboard-mobile-drawer-content .dashboard-file-search input').fill('LearningBase');
 	assert.equal(await page.locator('.dashboard-mobile-drawer-content .dashboard-file-search-result').count(), 1);
-	await page.waitForFunction(() => Math.abs(document.querySelector('.dashboard-mobile-drawer-content').getBoundingClientRect().left) < 1);
 	await page.screenshot({ path: '.test-output/mobile.png', fullPage: true });
 	await page.locator('.dashboard-mobile-drawer-content .dashboard-file-search-result').tap();
 	assert.equal(await page.evaluate(() => dashboard.app.opened.at(-1)), 'Learning/LearningBase.base');
 	await page.locator('.dashboard-mobile-drawer-backdrop').click();
 	await page.locator('.dashboard-source-configure').click();
 	assert.ok(await page.locator('.modal--dashboard').evaluate(el => el.getBoundingClientRect().width <= innerWidth));
-	assert.equal(await page.locator('.modal--dashboard h2').textContent(), '计划卡片配置');
+	assert.equal(await page.locator('.modal--dashboard .modal-title').textContent(), '计划卡片配置');
+	assert.equal(await page.locator('.modal--dashboard .modal-content h2').count(), 0);
 	assert.equal(await page.locator('.modal--dashboard .modal-content > p').count(), 0);
 	await page.screenshot({ path: '.test-output/source-config-mobile.png', fullPage: true });
-	await page.keyboard.press('Escape');
-	await page.locator('[data-column="Database"] .dashboard-section-add-btn').evaluate(el => el.click());
+	const mobileSave = page.locator('.modal--dashboard .mod-cta');
+	await mobileSave.scrollIntoViewIfNeeded();
+	assert.ok(await mobileSave.evaluate(el => {
+		const rect = el.getBoundingClientRect();
+		return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === el;
+	}));
+	await page.locator('.modal-close-button').tap();
+	assert.equal(await page.locator('.modal-container').count(), 0);
+	await page.locator('.dashboard-library-more').click();
+	await page.getByRole('menuitemradio', { name: '配置', exact: true }).click();
 	const mobileTableColumnModal = page.locator('.modal--dashboard');
 	assert.ok(await mobileTableColumnModal.evaluate(el => el.getBoundingClientRect().width <= innerWidth));
 	assert.equal(await mobileTableColumnModal.locator('.dashboard-library-table-column-editor').evaluate(el => el.open), false);

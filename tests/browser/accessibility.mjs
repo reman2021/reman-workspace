@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+
+export async function checkAccessibility(main) {
+	const page = await main.context().browser().newPage({ viewport: { width: 1440, height: 1000 }, hasTouch: true });
+	page.setDefaultTimeout(4000);
+	const errors = [];
+	page.on('pageerror', error => errors.push(error.message));
+	const focused = async locator => assert.ok(await locator.evaluate(el => el === document.activeElement), String(locator));
+	const read = () => page.evaluate(async () => {
+		await dashboard.view.sync.writeQueue;
+		return dashboard.app.files[0].text;
+	});
+	try {
+		await page.goto(main.url());
+		const root = page.locator('.reman-workspace-root');
+		const pin = root.locator('.dashboard-sidebar .dashboard-qa-pin-btn');
+		await pin.press('Space');
+		await pin.press('Escape');
+		const expand = root.locator('.dashboard-sidebar-slim-indicator');
+		await focused(expand);
+		await expand.press('Enter');
+		await focused(pin);
+		await pin.press('Enter');
+		const tasks = root.locator('[data-card-id=todo-1] .dashboard-task-item');
+		const text = tasks.first().locator('.dashboard-task-text');
+		const initial = await read();
+		for (const host of [root.locator('[data-column=Todo] .dashboard-section-title').first(),
+			root.locator('[data-card-id=todo-1] .dashboard-card-title'), text]) {
+			await host.press('F2');
+			const input = host.locator('input,textarea');
+			await input.fill('不应保存');
+			await input.press('Escape');
+			await focused(host);
+		}
+		const memo = root.locator('[data-card-id=memo-1]');
+		await memo.locator('.dashboard-memo-view').press('Enter');
+		await memo.locator('textarea').fill('取消');
+		await memo.locator('textarea').press('Escape');
+		await focused(memo.locator('.dashboard-memo-view'));
+		assert.equal(await read(), initial);
+		await memo.locator('.dashboard-memo-view').press('Enter');
+		await memo.locator('textarea').fill('键盘提交');
+		await memo.locator('textarea').press('Control+Enter');
+		await focused(memo.locator('.dashboard-memo-view'));
+		assert.match(await read(), /键盘提交/);
+		await text.press('Enter');
+		await text.locator('textarea').fill('Read tomorrow');
+		await text.locator('textarea').press('Enter');
+		await focused(text);
+		const heat = root.locator('.dashboard-heatmap-item-cell[role=button]');
+		assert.equal(await root.locator('.dashboard-heatmap-item-cell[tabindex="0"]').count(), 1);
+		await heat.last().press('ArrowUp');
+		await focused(heat.nth(5));
+		await page.keyboard.press('Space');
+		assert.equal(await page.evaluate(() => window.core.Notice.messages.at(-1)), await heat.nth(5).getAttribute('aria-label'));
+		const add = root.locator('.dashboard-sidebar .dashboard-qa-add-btn');
+		await add.press('Enter');
+		const find = page.locator('.dashboard-docsearch-input');
+		await find.fill('中文');
+		await find.press('ArrowDown');
+		assert.equal(await find.getAttribute('aria-activedescendant'), await page.locator('.dashboard-docsearch-item').nth(1).getAttribute('id'));
+		await page.keyboard.press('Escape');
+		assert.equal(await find.getAttribute('aria-expanded'), 'false');
+		await page.keyboard.press('Escape');
+		await page.evaluate(async () => {
+			const sync = dashboard.view.sync;
+			const config = sync.getData().columns.find(column => column.name === 'Database').libraryConfig;
+			await sync.updateLibraryConfig('Database', { ...config, tableColumns: ['total'] });
+			await sync.addCard('Empty', { title: '项目', body: '[[Home.md]]\n[[Plan/中文.md]]' });
+		});
+		const cell = root.locator('[data-column=Database] tbody td').nth(1);
+		await cell.press('Enter');
+		await cell.locator('input').press('Escape');
+		await focused(cell);
+		const docs = root.locator('[data-column=Empty] .dashboard-project-doc-item');
+		await docs.first().locator('.dashboard-reorder').press('ArrowDown');
+		await focused(docs.nth(1).locator('.dashboard-reorder'));
+		assert.match(await read(), /\[\[Plan\/中文.md\]\][\s\S]*\[\[Home.md\]\]/);
+		const docSearch = root.locator('[data-column=Empty] .dashboard-project-add-doc input');
+		await docSearch.fill('Options/2.');
+		await docSearch.press('ArrowDown');
+		await docSearch.press('Enter');
+		assert.match(await read(), /\[\[Options\/2.md\]\]/);
+		await docs.first().locator('.dashboard-project-doc-name').press('Enter');
+		assert.equal(await page.evaluate(() => dashboard.app.opened.at(-1)), 'Plan/中文.md');
+
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.evaluate(() => { document.body.className = 'theme-dark'; });
+		await heat.first().tap();
+		assert.equal(await page.evaluate(() => window.core.Notice.messages.at(-1)), await heat.first().getAttribute('aria-label'));
+		await cell.tap();
+		await cell.locator('input').press('Escape');
+		await tasks.nth(1).locator('.dashboard-task-text').tap();
+		await tasks.nth(1).locator('textarea').press('Escape');
+		const touch = await page.context().newCDPSession(page);
+		const drag = async (from, to, cancel = false) => {
+			await from.evaluate(el => el.scrollIntoView({ block: 'center' }));
+			const a = await from.boundingBox(), b = await to.boundingBox();
+			assert.ok(a.width >= 28 && a.height >= 28);
+			const point = rect => ({ x: Math.min(360, rect.x + rect.width / 2), y: rect.y + rect.height / 2, id: 0 });
+			await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(a)] });
+			await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(b)] });
+			await page.waitForFunction(el => el.classList.contains('db-drop-here'), await to.elementHandle(), { timeout: 1500 });
+			await touch.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: [] });
+			assert.equal(await page.locator('.db-moving,.db-drop-here,[role=menu]').count(), 0);
+		};
+		const grip = tasks.first().locator('.dashboard-reorder');
+		const beforeDrag = await read();
+		await drag(grip, tasks.nth(1), true);
+		assert.equal(await read(), beforeDrag);
+		await drag(grip, tasks.nth(1));
+		assert.equal(await text.innerText(), 'Finished');
+		assert.match(await read(), /- \[x\] Finished\s+- \[ \] Read/);
+		await grip.tap();
+		await page.getByRole('menu').getByText('下移').tap();
+		assert.match(await text.innerText(), /Read/);
+		await focused(tasks.nth(1).locator('.dashboard-reorder'));
+		await grip.tap();
+		await page.keyboard.press('Escape');
+		assert.equal(await page.getByRole('menu').count(), 0);
+		await focused(grip);
+
+		// 空列表高度为零时，可以放到相邻卡片的正文。行内滑动仍然留给滚动容器。
+		await page.evaluate(() => dashboard.view.sync.addCard('Todo', { type: 'task', id: 'empty-todo', tasks: [] }));
+		const target = root.locator('.dashboard-card[data-card-id=empty-todo] .dashboard-card-body');
+		await drag(grip, target);
+		await focused(target.locator('.dashboard-reorder'));
+		assert.equal(await target.locator('.dashboard-task-text').innerText(), 'Read tomorrow');
+		assert.equal(await tasks.count(), 1);
+		assert.equal((await read()).match(/Read tomorrow/g)?.length, 1);
+		await page.evaluate(() => dashboard.view.sync.addCard('Todo', {
+			type: 'task', id: 'long-todo', tasks: Array.from({ length: 20 }, (_, i) => ({ text: 'Task ' + i, checked: false })),
+		}));
+		const long = root.locator('.dashboard-task-list[data-card-id=long-todo]');
+		await long.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+		const box = await long.locator('.dashboard-task-text').nth(3).boundingBox();
+		const swipe = offset => [{ x: box.x + 4, y: box.y + box.height / 2 - offset, id: 0 }];
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: swipe(0) });
+		for (const offset of [20, 50, 80, 110]) {
+			await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: swipe(offset) });
+		}
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+		await page.waitForFunction(el => el.scrollTop > 0, await long.elementHandle(), { timeout: 1800 });
+		assert.equal(await root.locator('.db-moving,.dashboard-task-edit-textarea').count(), 0);
+
+		const quick = root.locator('.dashboard-mobile-action-btn').first();
+		const drawer = root.getByRole('dialog');
+		const close = drawer.locator('.dashboard-drawer-close');
+		await quick.press('Enter');
+		await focused(close);
+		assert.equal(await quick.getAttribute('aria-expanded'), 'true');
+		assert.equal(await root.locator(':scope > [inert]').count(), 2);
+		const addAction = drawer.locator('.dashboard-drawer-header .dashboard-qa-add-btn');
+		await page.keyboard.press('Shift+Tab');
+		await focused(addAction);
+		await page.keyboard.press('Shift+Tab');
+		assert.ok(await drawer.evaluate(el => el.contains(document.activeElement) && !document.activeElement.matches('.dashboard-drawer-close')));
+		await page.keyboard.press('Tab');
+		await focused(addAction);
+		await page.keyboard.press('Tab');
+		await focused(close);
+		const search = drawer.getByRole('combobox');
+		await search.fill('中文');
+		await search.press('Escape');
+		assert.equal(await search.getAttribute('aria-expanded'), 'false');
+		await search.press('Escape');
+		await focused(quick);
+		assert.equal(await root.locator('[inert]').count(), 0);
+		await quick.tap();
+		const items = drawer.locator('.dashboard-qa-item');
+		const key = await items.first().getAttribute('data-qa-key');
+		assert.equal(await items.locator('.dashboard-reorder').count(), 0);
+		const icon = items.first().locator('.dashboard-qa-icon');
+		await drag(icon, items.nth(1), true);
+		assert.equal(await items.first().getAttribute('data-qa-key'), key);
+		await drag(icon, items.nth(1));
+		assert.equal(await items.nth(1).getAttribute('data-qa-key'), key);
+		await focused(items.nth(1).locator('.dashboard-qa-run'));
+		await page.keyboard.press('ArrowUp');
+		assert.equal(await items.first().getAttribute('data-qa-key'), key);
+		assert.equal(await page.evaluate(() => dashboard.view.sync.getData().quickActionOrder[0]), key);
+		await focused(items.first().locator('.dashboard-qa-run'));
+		const remove = items.first().locator('.dashboard-qa-remove');
+		assert.ok(await remove.evaluate(el => getComputedStyle(el).opacity === '1' && el.offsetWidth >= 30));
+		await remove.tap();
+		const dialog = page.locator('.modal--dashboard');
+		await dialog.locator('.mod-cta').waitFor();
+		assert.equal(await dialog.locator('.mod-cta').innerText(), '隐藏');
+		assert.ok((await dialog.innerText()).includes(await items.first().locator('.dashboard-qa-name').innerText()));
+		await page.keyboard.press('Escape');
+		assert.equal(await items.first().getAttribute('data-qa-key'), key);
+		await close.tap();
+		await focused(quick);
+		const recent = root.locator('.dashboard-mobile-action-btn').nth(1);
+		await recent.tap();
+		await drawer.locator('.dashboard-recent-item').first().press('Space');
+		await focused(recent);
+		assert.equal(await drawer.count(), 0);
+		await quick.tap();
+		await icon.tap();
+		await focused(quick);
+		assert.equal(await drawer.count(), 0);
+		await quick.tap();
+		await items.first().locator('.dashboard-qa-run').click({ button: 'right' });
+		await page.getByRole('menu').waitFor();
+		await page.evaluate(() => dashboard.view.onClose());
+		assert.equal(await page.locator('[role=menu],.dashboard-mobile-drawer').count(), 0);
+		assert.deepEqual(errors, []);
+		console.log('PASS keyboard editing and focus, drawer navigation, touch reorder, cancellation, menus and cleanup');
+	} finally {
+		await page.close();
+	}
+}
