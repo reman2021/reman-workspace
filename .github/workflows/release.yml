@@ -40,8 +40,9 @@ jobs:
       - run: git ls-files --error-unmatch -- main.js manifest.json styles.css
       - run: git diff --exit-code HEAD -- main.js manifest.json styles.css
       - name: 生成构建来源证明
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
+          create-storage-record: false
           subject-path: |
             main.js
             manifest.json

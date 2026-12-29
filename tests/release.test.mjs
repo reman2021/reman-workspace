@@ -68,6 +68,25 @@ test('发布仅由数字标签触发，核对跟踪文件与差异后只创建�
 	assert.match(steps.at(-1).run, /main\.js manifest\.json styles\.css/);
 });
 
+test('来源证明使用 v4，只覆盖三个发布文件且不增加权限', () => {
+	const workflow = parse(readFileSync('.github/workflows/release.yml', 'utf8'));
+	assert.deepEqual(workflow.permissions, {
+		actions: 'read', contents: 'write', 'id-token': 'write', attestations: 'write',
+	});
+	const { steps, permissions } = workflow.jobs.release;
+	assert.equal(permissions, undefined);
+	const proofs = steps.filter(step => step.uses?.startsWith('actions/attest-build-provenance@'));
+	assert.equal(proofs.length, 1);
+	const [attest] = proofs;
+	assert.equal(attest.uses, 'actions/attest-build-provenance@v4');
+	assert.equal(attest.with['create-storage-record'], false);
+	assert.deepEqual(attest.with['subject-path'].trim().split('\n'), ['main.js', 'manifest.json', 'styles.css']);
+	const check = steps.findIndex(step => step.run?.includes('git diff --exit-code HEAD'));
+	const proof = steps.indexOf(attest);
+	const draft = steps.findIndex(step => step.run?.includes('gh release create'));
+	assert.ok(check >= 0 && check < proof && proof < draft);
+});
+
 test('日常检查核对实际清单、锁文件和兼容映射', () => {
 	const json = name => JSON.parse(readFileSync(name + '.json', 'utf8'));
 	checkMetadata({ manifest: json('manifest'), versions: json('versions'), pkg: json('package'), lock: json('package-lock') });
