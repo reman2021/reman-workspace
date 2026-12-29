@@ -3,7 +3,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const rootDocs = ['README.md', 'README_ZH.md'];
+const rootDocs = ['README.md', 'README_ZH.md', 'CHANGELOG.md'];
 
 async function collectMarkdown(directory) {
 	const files = [];
