@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { parse } from 'yaml';
 import { releaseNotes, checkCI, checkMetadata } from '../scripts/release.mjs';
 
 const tag = '1.12.0';
@@ -46,6 +47,25 @@ test('只认同提交、同工作流、主分支的成功推送检查', () => {
 		{ path: 'other.yml' }, { status: 'queued' }, { conclusion: 'failure' }]) {
 		assert.throws(() => checkCI({ workflow_runs: [{ ...run, ...patch }, run] }, 'abc'));
 	}
+});
+
+test('发布仅由数字标签触发，核对跟踪文件与差异后只创建草稿', () => {
+	const workflow = parse(readFileSync('.github/workflows/release.yml', 'utf8'));
+	assert.deepEqual(workflow.on, { push: { tags: ['[0-9]+.[0-9]+.[0-9]+'] } });
+	assert.equal(workflow.jobs.release.if, 'github.event.created && !github.event.deleted');
+	const steps = workflow.jobs.release.steps;
+	const commands = steps.map(s => s.run ?? '').join('\n');
+	let last = -1;
+	for (const text of ['node scripts/release.mjs "$GITHUB_REF_NAME"', 'head_sha=$sha', 'node scripts/release.mjs --ci "$sha"',
+		'npm ci', 'npm test', 'npm run build', 'git ls-files --error-unmatch -- main.js manifest.json styles.css',
+		'git diff --exit-code HEAD -- main.js manifest.json styles.css', 'gh release create']) {
+		assert.ok(commands.indexOf(text) > last, text);
+		last = commands.indexOf(text);
+	}
+	assert.ok(steps.at(-1).run.includes('commits/$GITHUB_REF'));
+	assert.ok(steps.at(-1).run.includes('test "$remote" = "$(git rev-parse HEAD)"'));
+	assert.match(steps.at(-1).run, /--verify-tag --draft/);
+	assert.match(steps.at(-1).run, /main\.js manifest\.json styles\.css/);
 });
 
 test('日常检查核对实际清单、锁文件和兼容映射', () => {

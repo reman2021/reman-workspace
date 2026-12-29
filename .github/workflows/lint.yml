@@ -27,7 +27,7 @@ jobs:
             - run: npm run build --if-present
             - run: npm run check:styles
             - run: npm run check:docs
-            - run: git diff --exit-code -- main.js styles.css
+            - run: git ls-files --error-unmatch -- main.js manifest.json styles.css
+            - run: git diff --exit-code HEAD -- main.js manifest.json styles.css
             - run: npm run lint
             - run: npm test
-
